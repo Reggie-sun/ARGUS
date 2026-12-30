@@ -1,0 +1,35 @@
+# Runtime data, SQLite databases, backups, local secrets, voice cache, and Obsidian exports
+data/
+archive/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.mp3
+
+# Credentials, local runtime config & env
+argus.config.json
+.env
+.env.*
+!.env.example
+*.key
+*.token
+*.oauth
+*.pem
+
+# Python virtualenvs & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Logs, scratch & OS artifacts
+.omx/
+*.log
+*.tmp
+.DS_Store
+node_modules/

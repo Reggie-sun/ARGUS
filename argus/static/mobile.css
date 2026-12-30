@@ -1,0 +1,352 @@
+/* ARGUS Mobile J.A.R.V.I.S. Voice Companion Stylesheet (Strict WCAG 2.2 AA & >=44px Touch Targets) */
+:root {
+  color-scheme: dark;
+  --m-bg: #060b14;
+  --m-surface: #0f172a;
+  --m-subtle: #162136;
+  --m-border: #243450;
+  --m-text: #eaf1fb;
+  --m-muted: #94a3b8;
+  --m-accent: #38bdf8;
+  --m-accent-fill: #0ea5e9;
+  --m-on-accent: #04101c;
+  --m-p0: #f87171;
+  --m-ok: #34d399;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--m-bg);
+  color: var(--m-text);
+  font-family: 'IBM Plex Sans', 'Noto Sans CJK SC', 'PingFang SC', sans-serif;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.is-hidden {
+  display: none !important;
+}
+
+.mob-shell {
+  max-width: 540px;
+  margin: 0 auto;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mob-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mob-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.mob-lang-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.mob-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--m-accent);
+  min-width: 0;
+}
+
+.mob-brand svg {
+  flex-shrink: 0;
+}
+
+.mob-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: var(--m-text);
+}
+
+.mob-status {
+  font-size: 0.8125rem;
+  color: var(--m-muted);
+}
+
+.mob-status.is-live {
+  color: var(--m-ok);
+}
+
+.mob-card {
+  background: var(--m-surface);
+  border: 1px solid var(--m-border);
+  border-radius: 12px;
+  padding: 16px;
+}
+
+.mob-card h2 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.mob-muted {
+  margin: 0;
+  color: var(--m-muted);
+  font-size: 0.9rem;
+}
+
+.mob-core-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.mob-voice-core {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 4px 0;
+}
+
+.mob-ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 1.5px solid rgba(56, 189, 248, 0.45);
+  transition: transform 240ms ease, opacity 240ms ease;
+}
+
+.mob-ring-1 {
+  width: 44px;
+  height: 44px;
+  border-color: rgba(56, 189, 248, 0.85);
+}
+
+.mob-ring-2 {
+  width: 76px;
+  height: 76px;
+  border-style: dashed;
+}
+
+.mob-ring-3 {
+  width: 108px;
+  height: 108px;
+  border-color: rgba(56, 189, 248, 0.28);
+}
+
+.mob-core-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--m-accent);
+}
+
+.mob-voice-core.is-speaking .mob-ring-1 {
+  animation: mobPulse 1.3s ease-in-out infinite;
+}
+
+.mob-voice-core.is-speaking .mob-ring-2 {
+  animation: mobSpin 6s linear infinite;
+}
+
+.mob-voice-core.is-speaking .mob-ring-3 {
+  animation: mobPulse 1.8s ease-in-out infinite reverse;
+}
+
+@keyframes mobPulse {
+  0%, 100% { transform: scale(0.95); opacity: 0.55; }
+  50% { transform: scale(1.12); opacity: 1; }
+}
+
+@keyframes mobSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.mob-now-title {
+  font-size: 1.02rem;
+  font-weight: 600;
+  color: var(--m-text);
+  overflow-wrap: anywhere;
+}
+
+.mob-meta-mono {
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 0.78rem;
+  color: var(--m-muted);
+}
+
+.mob-primary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.mob-btn-primary,
+.mob-btn-secondary,
+.mob-btn-ghost,
+.mob-lens-btn,
+.mob-hist-btn {
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid var(--m-border);
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.mob-btn-primary {
+  background: var(--m-accent-fill);
+  color: var(--m-on-accent);
+  border-color: var(--m-accent-fill);
+  font-weight: 600;
+  flex: 1 1 180px;
+}
+
+.mob-btn-primary.is-active {
+  background: var(--m-ok);
+  border-color: var(--m-ok);
+}
+
+.mob-btn-secondary {
+  background: var(--m-subtle);
+  color: var(--m-text);
+}
+
+.mob-btn-ghost {
+  background: transparent;
+  color: var(--m-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mob-btn-primary:hover,
+.mob-btn-secondary:hover,
+.mob-btn-ghost:hover,
+.mob-lens-btn:hover,
+.mob-hist-btn:hover {
+  border-color: var(--m-accent);
+}
+
+.mob-btn-primary:focus-visible,
+.mob-btn-secondary:focus-visible,
+.mob-btn-ghost:focus-visible,
+.mob-lens-btn:focus-visible,
+.mob-hist-btn:focus-visible {
+  outline: 2px solid var(--m-accent);
+  outline-offset: 2px;
+}
+
+.mob-audio {
+  width: 100%;
+  height: 40px;
+}
+
+.mob-script-box {
+  width: 100%;
+  text-align: left;
+  background: var(--m-subtle);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 0.92rem;
+  color: var(--m-text);
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.mob-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.mob-sec-head h2 {
+  margin: 0;
+}
+
+.mob-lens-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mob-lens-btn {
+  background: var(--m-subtle);
+  color: var(--m-text);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mob-lens-btn.is-auto {
+  border-color: var(--m-accent);
+}
+
+.mob-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.mob-hist-btn {
+  width: 100%;
+  background: transparent;
+  color: var(--m-text);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 0;
+  border-bottom: 1px solid var(--m-border);
+  border-radius: 0;
+  padding: 10px 4px;
+}
+
+.mob-hist-btn:last-child {
+  border-bottom: 0;
+}
+
+.mob-footnote {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--m-muted);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mob-voice-core.is-speaking .mob-ring-1,
+  .mob-voice-core.is-speaking .mob-ring-2,
+  .mob-voice-core.is-speaking .mob-ring-3 {
+    animation: none;
+  }
+}

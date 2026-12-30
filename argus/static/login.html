@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ARGUS — Operator Sign In</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261229-39" />
+</head>
+<body class="auth-gate-body">
+  <main class="auth-gate-card" role="main" aria-labelledby="authGateTitle">
+    <div class="auth-gate-badge">ARGUS · OPERATOR ACCESS</div>
+    <h1 id="authGateTitle" class="auth-gate-title">管理台安全验证 / Operator Sign In</h1>
+    <p class="auth-gate-desc">
+      当前实例已启用 <code>ARGUS_API_TOKEN</code> 保护。请输入访问令牌以签发仅限当前站点的
+      <code>HttpOnly</code> 会话 Cookie。
+    </p>
+    <form id="operatorLoginForm" class="auth-gate-form" autocomplete="off">
+      <label class="auth-gate-label" for="operatorTokenInput">ARGUS_API_TOKEN</label>
+      <input
+        id="operatorTokenInput"
+        name="token"
+        type="password"
+        required
+        autofocus
+        placeholder="Paste ARGUS_API_TOKEN..."
+        class="auth-gate-input"
+      />
+      <button id="operatorLoginBtn" type="submit" class="btn-primary auth-gate-btn">
+        验证并进入工作台 / Unlock Observatory
+      </button>
+      <div id="operatorLoginError" class="auth-gate-error" role="alert" aria-live="polite"></div>
+    </form>
+  </main>
+  <script src="/static/login.js?v=20261229-39" defer></script>
+</body>
+</html>

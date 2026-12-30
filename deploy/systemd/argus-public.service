@@ -1,0 +1,26 @@
+[Unit]
+Description=ARGUS Public Read-Only Intelligence Showcase (Dedicated Unprivileged User + Snapshot DB)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Slice=argus.slice
+User=argus-pub
+Group=argus-pub
+WorkingDirectory=/opt/argus
+Environment=PYTHONUNBUFFERED=1
+# Runs as dedicated low-privilege user `argus-pub` reading ONLY the atomic DELETE-mode public snapshot.
+# Zero access to /opt/argus/data/secrets or live writable /opt/argus/data/argus.sqlite3!
+ExecStart=/opt/argus/.venv/bin/python -m argus.cli --config /opt/argus/argus.config.json serve-public --host 127.0.0.1 --port 18525 --db /opt/argus/data/public/argus-public.sqlite3 --proxy-mode cloudflare
+Restart=always
+RestartSec=3
+LimitCORE=0
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadOnlyPaths=/opt/argus/data/public
+InaccessiblePaths=/opt/argus/data/secrets
+
+[Install]
+WantedBy=multi-user.target

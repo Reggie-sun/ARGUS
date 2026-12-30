@@ -1,0 +1,50 @@
+services:
+  ntfy:
+    image: binwiederhier/ntfy:latest
+    container_name: argus-ntfy
+    command: ["serve"]
+    environment:
+      TZ: Asia/Shanghai
+      NTFY_BASE_URL: http://127.0.0.1:18521
+      NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
+      NTFY_AUTH_FILE: /var/lib/ntfy/user.db
+      NTFY_AUTH_DEFAULT_ACCESS: deny-all
+      NTFY_ENABLE_LOGIN: "true"
+      NTFY_BEHIND_PROXY: "true"
+    ports:
+      - "127.0.0.1:18521:80"
+    volumes:
+      - ./data/ntfy/cache:/var/cache/ntfy
+      - ./data/ntfy/lib:/var/lib/ntfy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --tries=1 http://127.0.0.1:80/v1/health -O - | grep -Eo '\"healthy\"\\s*:\\s*true' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  argus:
+    build: .
+    container_name: argus-app
+    depends_on:
+      ntfy:
+        condition: service_healthy
+    environment:
+      ARGUS_API_TOKEN: "${ARGUS_API_TOKEN:?Set ARGUS_API_TOKEN in .env (e.g. openssl rand -hex 24)}"
+      ARGUS_DB_PATH: /app/data/argus.sqlite3
+      ARGUS_OBSIDIAN_DIR: /app/data/obsidian
+      ARGUS_NTFY_BASE_URL: http://ntfy:80
+      ARGUS_NTFY_TOPIC: argus-intel
+      ARGUS_NTFY_AUTH_FILE: /app/data/secrets/ntfy.auth
+      ARGUS_LLM_KEY_FILE: /app/data/secrets/llm.key
+      ARGUS_LLM_ENABLED: "${ARGUS_LLM_ENABLED:-true}"
+      ARGUS_LLM_BASE_URL: "${ARGUS_LLM_BASE_URL:-https://api.openai.com/v1}"
+      ARGUS_LLM_MODEL: "${ARGUS_LLM_MODEL:-gpt-4o-mini}"
+      ARGUS_ALLOWED_LLM_HOSTS: "${ARGUS_ALLOWED_LLM_HOSTS:-}"
+      ARGUS_LLM_API_KEY: "${ARGUS_LLM_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+    ports:
+      - "127.0.0.1:18520:18520"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

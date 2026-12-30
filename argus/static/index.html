@@ -1,0 +1,1042 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0B0F17" />
+  <meta name="description" content="ARGUS 个人全球情报态势指挥台：可追溯分析、价值可信度矩阵、画像盲区诊断与闭环雷达管理" />
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261229-39" />
+  <title>ARGUS 全球情报态势指挥台</title>
+</head>
+<body>
+  <a class="skip-link" href="#mainContent" data-i18n="a11y.skipMain">跳到主内容</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <a class="brand" href="#overview" id="brandHome" aria-label="ARGUS 回到态势总览" data-i18n-aria="a11y.brandHome">
+          <svg class="brand-mark" viewBox="0 0 24 24" width="22" height="22" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="1.4" stroke-opacity="0.7" />
+            <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+            <path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <span class="brand-name">ARGUS</span>
+        </a>
+        <nav class="main-nav" aria-label="主工作区" data-i18n-aria="a11y.mainNav">
+          <button type="button" class="nav-btn is-active" data-workspace="overview" aria-current="page" data-i18n="nav.overview">态势总览</button>
+          <button type="button" class="nav-btn" data-workspace="holo" data-i18n="nav.holo">4D 全息</button>
+          <button type="button" class="nav-btn" data-workspace="briefing" data-i18n="nav.briefing">每日简报</button>
+          <button type="button" class="nav-btn" data-workspace="stream" data-i18n="nav.stream">情报流</button>
+          <button type="button" class="nav-btn" data-workspace="hunter" data-i18n="nav.hunter">Hunter 与信源</button>
+          <button type="button" class="nav-btn" data-workspace="memory" data-i18n="nav.memory">记忆与运维</button>
+        </nav>
+      </div>
+
+      <div class="topbar-controls">
+        <label class="sr-only" for="quickSearchInput" data-i18n="topbar.searchLabel">搜索情报</label>
+        <div class="search-field">
+          <svg class="icon-sm search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.6" />
+            <path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <input id="quickSearchInput" type="search" placeholder="搜索情报或信源" data-i18n-placeholder="topbar.searchPlaceholder" autocomplete="off" />
+          <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+        </div>
+
+        <label class="sr-only" for="corpusScopeSelect" data-i18n="topbar.scopeLabel">样本口径</label>
+        <select id="corpusScopeSelect" class="control-select" aria-label="样本口径" data-i18n-aria="topbar.scopeLabel">
+          <option value="signal" data-i18n="topbar.scopeSignal">常规情报</option>
+          <option value="signal_discovery" data-i18n="topbar.scopeSignalDiscovery">含 Hunter 发现</option>
+          <option value="active" data-i18n="topbar.scopeActive">全部结构化</option>
+          <option value="all" data-i18n="topbar.scopeAll">全库（含历史未分析）</option>
+        </select>
+
+        <button type="button" id="topbarChannelsBtn" class="btn-secondary btn-sm topbar-channels-btn" title="定制我的关注频道、屏蔽词、静音来源与每日模型预算">
+          <svg class="icon-sm" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+            <path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            <circle cx="9" cy="6" r="2.2" fill="var(--bg-elevated, #111827)" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="15" cy="12" r="2.2" fill="var(--bg-elevated, #111827)" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="11" cy="18" r="2.2" fill="var(--bg-elevated, #111827)" stroke="currentColor" stroke-width="1.6" />
+          </svg>
+          <span id="topbarChannelsLabel">定制关注</span>
+        </button>
+
+        <button type="button" id="topbarMobileQrBtn" class="btn-secondary btn-sm topbar-qr-btn" title="弹出手机扫码配对二维码" data-i18n-title="topbar.mobileQrTitle">
+          <svg class="icon-sm" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
+            <rect x="14" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
+            <rect x="3" y="14" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
+            <path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z" fill="currentColor" />
+          </svg>
+          <span data-i18n="topbar.mobileQr">手机扫码</span>
+        </button>
+
+        <button
+          type="button"
+          id="langToggleBtn"
+          class="btn-secondary btn-sm lang-toggle-btn"
+          data-i18n="topbar.langToggle"
+          data-i18n-title="topbar.langToggleTitle"
+          data-i18n-aria="topbar.langToggleAria"
+          title="Switch to English (切换英文界面与双语输出)"
+          aria-label="切换界面语言为英文"
+        >EN</button>
+
+        <button type="button" id="themeToggleBtn" class="btn-icon" aria-label="切换明暗主题" title="切换明暗主题" data-i18n-aria="topbar.themeTitle" data-i18n-title="topbar.themeTitle">
+          <svg id="themeIconSun" class="icon-sm" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="1.6" />
+            <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <svg id="themeIconMoon" class="icon-sm is-hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+            <path d="M20 14.5A8 8 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5Z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+
+        <button type="button" id="collectBtn" class="btn-primary">
+          <span class="btn-label" data-i18n="topbar.collect">立即采集</span>
+        </button>
+
+        <span id="publicShowcaseBadge" class="public-showcase-badge is-hidden" aria-label="公开只读展示模式">
+          <span class="public-live-dot" aria-hidden="true"></span>
+          <span id="publicShowcaseBadgeText">公开只读展示</span>
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <div id="offlineBanner" class="status-banner is-hidden" role="alert">
+    <span id="offlineBannerText" data-i18n="banner.offlineDefault">本地 ARGUS 服务连接中断，正在等待重连。</span>
+    <button type="button" id="retryConnectBtn" class="btn-secondary btn-sm" data-i18n="banner.retryConnect">重新连接</button>
+  </div>
+
+  <div id="systemAlertBar" class="system-alert-bar is-hidden" role="status" aria-live="polite"></div>
+
+  <main id="mainContent" class="workspace-shell">
+    <div class="workspace-head">
+      <div class="workspace-head-main">
+        <h1 id="workspaceTitle" class="page-title" data-i18n="ws.title.overview">全球情报态势总览</h1>
+        <div id="workspaceMeta" class="page-meta" data-i18n="ws.loadingMeta">正在读取本地 SQLite 情报库统计...</div>
+      </div>
+      <div class="workspace-head-right">
+        <div id="workspaceAlertBadge" class="workspace-alert-badge is-hidden"></div>
+        <div id="activeFiltersBar" class="filter-chips is-hidden" aria-label="已生效筛选条件" data-i18n-aria="ws.activeFiltersAria"></div>
+      </div>
+    </div>
+
+    <!-- SMART INTENT FILTER & CUSTOM LENS BAR (Shared across Overview, 3D Holo & Stream) -->
+    <section id="smartLensBar" class="smart-lens-bar" aria-label="智能按需筛选与自定义镜头" data-i18n-aria="smart.aria">
+      <form id="smartFilterForm" class="smart-filter-form">
+        <label class="sr-only" for="smartFilterInput" data-i18n="smart.inputLabel">用自然语言描述想看的情报</label>
+        <input
+          id="smartFilterInput"
+          type="text"
+          placeholder="输入想看的情报条件，例如：近24小时 OpenAI 和 DeepSeek 的 P0/P1 发布，7分以上，排除 B站"
+          data-i18n-placeholder="smart.inputPlaceholder"
+          autocomplete="off"
+        />
+        <div class="smart-filter-btns">
+          <button type="submit" id="smartFilterRunBtn" class="btn-secondary btn-sm" data-i18n="smart.run">智能筛选</button>
+          <button type="button" id="smartLensSaveBtn" class="btn-ghost btn-sm" data-i18n="smart.saveLens">存为镜头</button>
+          <button type="button" id="smartVoiceSpeakBtn" class="btn-ghost btn-sm" data-i18n="smart.speakCurrent">播报当前筛选</button>
+        </div>
+      </form>
+      <div id="savedLensesRow" class="lens-chips-row" role="group" aria-label="预设与自定义情报镜头" data-i18n-aria="smart.lensesAria"></div>
+      <div id="smartCriteriaStrip" class="smart-criteria-strip is-hidden" aria-live="polite"></div>
+    </section>
+
+    <!-- GLOBAL DESKTOP VOICE PLAYER BAR (Visible while speaking) -->
+    <div id="desktopVoiceBar" class="desktop-voice-bar is-hidden" role="status" aria-live="polite">
+      <div class="voice-bar-main">
+        <span class="pill pill-accent" data-i18n="voiceBar.speaking">语音播报中</span>
+        <strong id="desktopVoiceTitle" class="voice-bar-title" data-i18n="voiceBar.defaultTitle">ARGUS 实时语音</strong>
+        <span id="desktopVoiceScript" class="voice-bar-script"></span>
+      </div>
+      <div class="voice-bar-controls">
+        <audio id="desktopVoiceAudio" class="voice-bar-audio" controls preload="none"></audio>
+        <button type="button" id="desktopVoiceStopBtn" class="btn-ghost btn-sm" data-i18n="voiceBar.stop">停止播报</button>
+      </div>
+    </div>
+
+    <!-- WORKSPACE 1: SITUATION ROOM -->
+    <section id="ws-overview" class="workspace-panel is-active" aria-label="态势总览" data-i18n-aria="nav.overview">
+      <div id="kpiStrip" class="kpi-strip" aria-label="核心态势指标" data-i18n-aria="overview.kpiAria">
+        <div class="kpi-skeleton" aria-hidden="true"></div>
+        <div class="kpi-skeleton" aria-hidden="true"></div>
+        <div class="kpi-skeleton" aria-hidden="true"></div>
+        <div class="kpi-skeleton" aria-hidden="true"></div>
+      </div>
+
+      <div class="grid-primary">
+        <!-- Left: Decision Queue -->
+        <section class="panel panel-queue" aria-labelledby="queueHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="queueHeading" class="panel-title" data-i18n="overview.queueHeading">优先决策与待核验事件</h2>
+              <span id="queueCountMeta" class="meta-mono">--</span>
+            </div>
+            <div class="panel-tools" role="group" aria-label="优先级快捷筛选" data-i18n-aria="overview.tierAria">
+              <button type="button" class="seg-btn is-active" data-tier-quick="" data-i18n="overview.all">全部</button>
+              <button type="button" class="seg-btn" data-tier-quick="P0">P0</button>
+              <button type="button" class="seg-btn" data-tier-quick="P1">P1</button>
+              <button type="button" class="seg-btn" data-tier-quick="P2">P2</button>
+            </div>
+          </div>
+          <div class="triage-bar" role="group" aria-label="增量与已读筛选" data-i18n-aria="overview.triageAria">
+            <div class="panel-tools">
+              <button type="button" id="funnelLimitBtn" class="seg-btn is-active" aria-pressed="true">精选 Top 5+10</button>
+              <button type="button" id="unreadFilterBtn" class="seg-btn is-active" aria-pressed="true" data-i18n="overview.unreadOnly">仅未读</button>
+              <button type="button" class="seg-btn" data-hours-quick="6" data-i18n="overview.last6h">近 6h</button>
+              <button type="button" class="seg-btn is-active" data-hours-quick="24" data-i18n="overview.today24h">今日 (24h)</button>
+              <button type="button" id="foldClusterBtn" class="seg-btn is-active" aria-pressed="true" data-i18n="overview.foldClusters">按事件折叠</button>
+            </div>
+            <button type="button" id="markVisibleReadBtn" class="btn-ghost btn-sm" data-i18n="overview.markVisibleRead">本页标已读</button>
+          </div>
+          <div id="mutedHiddenNotice" class="funnel-muted-bar is-hidden" role="status"></div>
+          <div id="decisionQueueList" class="event-list" role="listbox" aria-label="决策情报队列" data-i18n-aria="overview.queueAria">
+            <div class="list-skeleton"></div>
+            <div class="list-skeleton"></div>
+            <div class="list-skeleton"></div>
+            <div class="list-skeleton"></div>
+          </div>
+        </section>
+
+        <!-- Right: Quadrant Hero Chart + Webpage Diff Sentinel -->
+        <div class="stack-col">
+          <section class="panel" aria-labelledby="quadrantHeading">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <h2 id="quadrantHeading" class="panel-title" data-i18n="overview.quadrantHeading">情报价值 × 模型可信度矩阵</h2>
+                <span id="quadrantCaption" class="meta-caption" data-i18n="overview.quadrantCaption">默认仅显示 LLM 精析信号</span>
+              </div>
+              <div class="panel-tools">
+                <button type="button" id="quadrantFallbackToggle" class="seg-btn" aria-pressed="false" data-i18n="overview.overlayFallback">叠加规则初筛</button>
+                <button type="button" class="seg-btn" data-table-toggle="quadrant" aria-pressed="false" data-i18n="overview.dataTable">数据表</button>
+              </div>
+            </div>
+            <div id="quadrantChart" class="chart-box chart-md" role="img" aria-label="情报价值与模型可信度四象限散点图" data-i18n-aria="overview.quadrantAria"></div>
+            <div id="quadrantTableWrap" class="a11y-table-wrap is-hidden"></div>
+          </section>
+
+          <section class="panel" id="sentinelSection" aria-labelledby="sentinelHeading">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <h2 id="sentinelHeading" class="panel-title" data-i18n="overview.sentinelHeading">网页定价与政策哨兵</h2>
+                <span id="sentinelCaption" class="meta-caption">--</span>
+              </div>
+            </div>
+            <div id="sentinelList" class="sentinel-list"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- Row 3: Coverage Matrix + Hourly Timeline -->
+      <div class="grid-secondary">
+        <section class="panel" aria-labelledby="coverageHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="coverageHeading" class="panel-title" data-i18n="overview.coverageHeading">10 维画像覆盖与监控盲区</h2>
+              <div id="coverageLegend" class="cov-legend" aria-label="覆盖条图例" data-i18n-aria="overview.coverageLegendAria">
+                <span class="cov-legend-item"><span class="cov-swatch cov-swatch-hit" aria-hidden="true"></span><span data-i18n="overview.legendHit">常规命中</span></span>
+                <span class="cov-legend-item"><span class="cov-swatch cov-swatch-llm" aria-hidden="true"></span><span data-i18n="overview.legendLlm">LLM 精析（共享同一比例尺）</span></span>
+              </div>
+            </div>
+            <div class="panel-tools">
+              <button type="button" class="seg-btn is-active" data-coverage-mode="matrix" data-i18n="overview.modeMatrix">覆盖矩阵</button>
+              <button type="button" class="seg-btn" data-coverage-mode="radar" data-i18n="overview.modeRadar">十维雷达</button>
+              <button type="button" class="seg-btn" data-coverage-mode="table" data-i18n="overview.dataTable">数据表</button>
+            </div>
+          </div>
+          <div id="coverageMatrixWrap" class="coverage-matrix"></div>
+          <div id="coverageRadarChart" class="chart-box chart-md is-hidden" role="img" aria-label="十维画像权重与信号覆盖雷达图" data-i18n-aria="overview.coverageRadarAria"></div>
+          <div id="coverageTableWrap" class="a11y-table-wrap is-hidden"></div>
+        </section>
+
+        <section class="panel panel-timeline" aria-labelledby="timelineHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="timelineHeading" class="panel-title" data-i18n="overview.timelineHeading">信号脉冲时间轴</h2>
+              <span id="timelineCaption" class="meta-caption" data-i18n="overview.timelineCaption">拖动下方时间滑块可联动筛选仪表盘</span>
+            </div>
+            <div class="panel-tools">
+              <button type="button" class="seg-btn is-active" data-timeline-axis="collected" data-i18n="overview.axisCollected">采集时间</button>
+              <button type="button" class="seg-btn" data-timeline-axis="published" data-i18n="overview.axisPublished">发布时间</button>
+              <button type="button" class="seg-btn" data-table-toggle="timeline" aria-pressed="false" data-i18n="overview.dataTable">数据表</button>
+            </div>
+          </div>
+          <div id="timelineChart" class="chart-box chart-fill" role="img" aria-label="按小时统计的情报信号时间轴" data-i18n-aria="overview.timelineAria"></div>
+          <div id="timelineTableWrap" class="a11y-table-wrap is-hidden"></div>
+        </section>
+      </div>
+
+      <!-- Row 4: Deep Exploration Workbench (Lazy Init) -->
+      <section class="panel" id="explorePanel" aria-labelledby="exploreHeading">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h2 id="exploreHeading" class="panel-title" data-i18n="overview.exploreHeading">深度态势探索</h2>
+            <span id="exploreCaption" class="meta-caption" data-i18n="overview.exploreCaption">按需切换关联网络、守恒漏斗与信源贡献</span>
+          </div>
+          <div class="panel-tools" role="tablist" aria-label="深度分析视图" data-i18n-aria="overview.exploreTabsAria">
+            <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" data-explore-tab="graph" data-i18n="overview.tabGraph">信源与主题网络</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" data-explore-tab="sankey" data-i18n="overview.tabSankey">处理守恒漏斗</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" data-explore-tab="sources" data-i18n="overview.tabSources">信源贡献矩阵</button>
+          </div>
+        </div>
+
+        <div id="explore-graph" class="explore-pane is-active">
+          <div class="subbar">
+            <span id="graphHonestCaption" class="meta-caption"></span>
+            <div class="panel-tools">
+              <button type="button" id="graphResetFocusBtn" class="btn-secondary btn-sm is-hidden" data-i18n="overview.resetGraph">返回全局网络</button>
+              <button type="button" class="seg-btn" data-table-toggle="graph" aria-pressed="false" data-i18n="overview.dataTable">数据表</button>
+            </div>
+          </div>
+          <div id="graphChart" class="chart-box chart-lg" role="img" aria-label="信源、情报与画像方向关联网络图" data-i18n-aria="overview.graphAria"></div>
+          <div id="graphEmptyState" class="empty-hint is-hidden"></div>
+          <div id="graphTableWrap" class="a11y-table-wrap is-hidden"></div>
+        </div>
+
+        <div id="explore-sankey" class="explore-pane is-hidden">
+          <div class="subbar">
+            <span id="sankeyCaption" class="meta-caption" data-i18n="overview.sankeyCaption">按条目严格守恒：入库总计 → 分析方式 → 业务分类 → 优先级</span>
+            <button type="button" class="seg-btn" data-table-toggle="sankey" aria-pressed="false" data-i18n="overview.dataTable">数据表</button>
+          </div>
+          <div id="sankeyChart" class="chart-box chart-lg" role="img" aria-label="情报处理守恒桑基图" data-i18n-aria="overview.sankeyAria"></div>
+          <div id="sankeyTableWrap" class="a11y-table-wrap is-hidden"></div>
+          <div id="deliveryReconcileBox" class="reconcile-strip"></div>
+        </div>
+
+        <div id="explore-sources" class="explore-pane is-hidden">
+          <div id="sourceMatrixWrap" class="table-scroll"></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- WORKSPACE 1B: ARGUS 4D GLOBAL SPATIAL-TEMPORAL INTELLIGENCE COCKPIT -->
+    <section id="ws-holo" class="workspace-panel is-hidden" aria-label="4D 全局空间时空情报指挥舱" data-i18n-aria="holo.aria">
+      <div id="spatialCockpit" class="spatial-cockpit">
+        <!-- Fixed Spatial Command & Intent Header -->
+        <div class="spatial-header">
+          <div class="spatial-header-top">
+            <div class="spatial-title-block">
+              <h2 id="holoStageHeading" class="spatial-heading" data-i18n="holo.heading">4D 全局态势沙盘</h2>
+            </div>
+            <div class="spatial-mode-tabs" role="tablist" aria-label="空间指挥舱工作模式" data-i18n-aria="holo.tabsAria">
+              <button type="button" class="spatial-tab is-active" role="tab" aria-selected="true" data-spatial-mode="panorama" data-i18n="holo.tabPanorama">4D 全局全景</button>
+              <button type="button" class="spatial-tab" role="tab" aria-selected="false" data-spatial-mode="hall" data-i18n="holo.tabHall">焦点剧场</button>
+              <button type="button" class="spatial-tab" role="tab" aria-selected="false" data-spatial-mode="compare" data-i18n="holo.tabCompare">双实体对照</button>
+              <button type="button" id="holoTableToggleBtn" class="spatial-tab" aria-pressed="false" data-i18n="overview.dataTable">数据表</button>
+            </div>
+            <form id="spatialIntentForm" class="spatial-intent-form" autocomplete="off">
+              <label class="sr-only" for="spatialIntentInput" data-i18n="holo.intentLabel">输入想看的情报条件或双实体对比指令</label>
+              <div class="spatial-input-wrap">
+                <svg class="spatial-search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
+                  <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.6" />
+                  <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                </svg>
+                <input
+                  id="spatialIntentInput"
+                  type="search"
+                  placeholder="筛选情报，如：OpenAI / 只看 P0 / 对比 Claude 和 Codex"
+                  data-i18n-placeholder="holo.intentPlaceholder"
+                  aria-label="输入空间情报意图指令"
+                  data-i18n-aria="holo.intentAria"
+                />
+              </div>
+              <button type="submit" id="spatialIntentSubmitBtn" class="spatial-submit-btn" data-i18n="holo.intentSubmit">空间直达</button>
+              <button type="button" id="spatialClearIntentBtn" class="spatial-clear-btn is-hidden" data-i18n="holo.intentClear">清除聚焦</button>
+            </form>
+            <div class="spatial-header-actions">
+              <button type="button" id="holoSpeakCurrentBtn" class="spatial-action-btn">
+                <svg class="icon-sm" viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
+                  <path d="M5 9v6h4l5 4V5l-5 4H5zM17.5 8.5a5 5 0 0 1 0 7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span data-i18n="holo.speak">语音播报</span>
+              </button>
+              <button type="button" id="holoOpenPairingBtn" class="spatial-action-btn">
+                <svg class="icon-sm" viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
+                  <rect x="4" y="4" width="6" height="6" rx="1" stroke="currentColor" stroke-width="1.6" />
+                  <rect x="14" y="4" width="6" height="6" rx="1" stroke="currentColor" stroke-width="1.6" />
+                  <rect x="4" y="14" width="6" height="6" rx="1" stroke="currentColor" stroke-width="1.6" />
+                  <path d="M14 14h2v2h-2zM18 14h2v2h-2zM16 18h4v2h-4z" fill="currentColor" />
+                </svg>
+                <span data-i18n="topbar.mobileQr">手机扫码</span>
+              </button>
+              <button type="button" id="spatialRailToggleBtn" class="spatial-action-btn" aria-expanded="true" title="收起或展开右侧实时态势侧栏" data-i18n-title="holo.railToggleTitle">
+                <svg class="icon-sm" viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" stroke-width="1.6" />
+                  <path d="M15 4v16" stroke="currentColor" stroke-width="1.6" />
+                </svg>
+                <span id="spatialRailToggleLabel" data-i18n="holo.railCollapse">收起侧栏</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="spatial-quick-bar">
+            <div id="spatialQuickChips" class="spatial-quick-chips" role="group" aria-label="高频实体与主题直达" data-i18n-aria="holo.quickChipsAria"></div>
+            <div class="spatial-time-group" role="group" aria-label="时间窗口筛选" data-i18n-aria="holo.timeWindowAria">
+              <button type="button" class="spatial-time-btn is-active" data-spatial-hours="0" aria-pressed="true" data-i18n="holo.timeAll">全部</button>
+              <button type="button" class="spatial-time-btn" data-spatial-hours="24" aria-pressed="false" data-i18n="holo.timeToday">今天</button>
+              <button type="button" class="spatial-time-btn" data-spatial-hours="72" aria-pressed="false" data-i18n="holo.time3d">3天</button>
+              <button type="button" class="spatial-time-btn" data-spatial-hours="168" aria-pressed="false" data-i18n="holo.time7d">7天</button>
+              <button type="button" class="spatial-time-btn" data-spatial-hours="720" aria-pressed="false" data-i18n="holo.time30d">30天</button>
+            </div>
+          </div>
+
+          <!-- Global 4D Executive Summary Bar (Answers: What / Where / When / Blind Spots) -->
+          <div class="spatial-meta-summary-row">
+            <span id="spatialModeSummary" class="spatial-mode-meta" data-i18n="holo.loadingSummary">正在装载实时 4D 时空情报...</span>
+            <div id="spatial4dSummaryBar" class="spatial-4d-summary-bar" aria-live="polite"></div>
+          </div>
+          <div id="spatialBlindspotDrawer" class="spatial-blindspot-drawer is-hidden"></div>
+          <div id="spatialActiveStrip" class="spatial-active-strip is-hidden" aria-live="polite"></div>
+        </div>
+
+        <!-- Full-Viewport Split Body: True 3D/4D Stage + Collapsible Live 4D Signal Rail -->
+        <div id="spatialWorkspaceBody" class="spatial-workspace-body">
+          <!-- True 3D/4D Pixel-Locked Holographic Stage -->
+          <div id="spatialStage" class="spatial-stage" data-mode="panorama">
+            <div id="holoCanvasHost" class="spatial-webgl-host" aria-hidden="true"></div>
+            <div id="spatialOverlayLayer" class="spatial-4d-overlay">
+              <svg id="spatialLeaderSvg" class="spatial-leader-svg" aria-hidden="true"></svg>
+              <div id="spatialWaypointsLayer" class="spatial-waypoints-layer"></div>
+              <div id="spatialCalloutsLayer" class="spatial-callouts-layer"></div>
+              <aside id="spatial4dPhaseBadge" class="spatial-4d-phase-badge" aria-live="polite"></aside>
+              <aside id="spatial4dHoverHud" class="spatial-4d-hud-card is-hidden" aria-live="polite"></aside>
+            </div>
+            <div id="spatialStageHudTop" class="spatial-stage-hud-top is-hidden"></div>
+            <div id="spatialCss3dView" class="spatial-css3d-view">
+              <div id="spatialViewport" class="spatial-css3d-camera" aria-live="polite"></div>
+            </div>
+            <div id="spatialStageHudBottom" class="spatial-stage-hud-bottom" role="group" aria-label="三维与四维空间镜头控制" data-i18n-aria="holo.gimbalAria">
+              <div class="spatial-gimbal-group">
+                <button type="button" id="spatial4dProjBtn" class="spatial-hud-btn is-active" aria-pressed="false" data-i18n="holo.toPrism">切到 4D 时空棱镜</button>
+                <button type="button" id="spatialOrbitLeftBtn" class="spatial-hud-btn" aria-label="向左旋转视角" data-i18n="holo.orbitLeft" data-i18n-aria="holo.orbitLeftAria">左转 25°</button>
+                <button type="button" id="spatialOrbitRightBtn" class="spatial-hud-btn" aria-label="向右旋转视角" data-i18n="holo.orbitRight" data-i18n-aria="holo.orbitRightAria">右转 25°</button>
+                <button type="button" id="spatialSandtableBtn" class="spatial-hud-btn" aria-label="切换垂直俯视沙盘视角" data-i18n="holo.topDown" data-i18n-aria="holo.topDownAria">垂直俯视</button>
+                <button type="button" id="spatialFormationBtn" class="spatial-hud-btn is-hidden" aria-pressed="false" data-i18n="holo.toCorridor">切换纵深走廊</button>
+                <button type="button" id="spatialZoomInBtn" class="spatial-hud-btn" aria-label="拉近镜头" data-i18n="holo.zoomIn" data-i18n-aria="holo.zoomInAria">拉近</button>
+                <button type="button" id="spatialZoomOutBtn" class="spatial-hud-btn" aria-label="拉远镜头" data-i18n="holo.zoomOut" data-i18n-aria="holo.zoomOutAria">拉远</button>
+                <button type="button" id="spatialResetCamBtn" class="spatial-hud-btn" aria-label="正视复位镜头" data-i18n="holo.resetCam" data-i18n-aria="holo.resetCamAria">复位视角</button>
+              </div>
+              <span id="spatialHudHint" class="spatial-hud-hint" data-i18n="holo.hudHintDefault">拖动 360° 环视全局 · 悬停任意光柱检视 · 点击光柱飞镜解剖</span>
+            </div>
+          </div>
+
+          <!-- Docked Collapsible Live 4D Signal & Focus Rail (>=1280px Panorama) -->
+          <aside id="spatialIntelRail" class="spatial-intel-rail" aria-label="4D 实时态势与聚焦侧栏" data-i18n-aria="holo.railAria">
+            <div id="spatialRailFocus" class="spatial-rail-focus"></div>
+            <div class="spatial-rail-list-head">
+              <div class="spatial-rail-head-title">
+                <h3 class="spatial-wing-title" data-i18n="holo.railHeading">当前视野高价值信号</h3>
+                <span id="spatialRailCount" class="spatial-wing-sub">--</span>
+              </div>
+              <button type="button" id="spatialRailPriorityBtn" class="spatial-mini-btn" aria-pressed="false" data-i18n="holo.railPriorityOnly">仅看 P0/P1</button>
+            </div>
+            <div id="spatialRailList" class="spatial-rail-list" role="region" aria-label="4D 可见情报列表" data-i18n-aria="holo.railListAria"></div>
+          </aside>
+        </div>
+
+        <!-- Dedicated Non-Overlapping 4D Time Control Console (Visible Desktop & Mobile in 4D Panorama) -->
+        <div id="spatial4dTimelineBar" class="spatial-4d-timeline-bar" role="region" aria-label="4D 时空演化控制台" data-i18n-aria="holo.tlConsoleAria">
+          <div class="spatial-4d-tl-controls">
+            <button type="button" id="spatial4dPlayBtn" class="spatial-action-btn is-accent" aria-pressed="false" data-i18n="holo.tlPlay">▶ 4D 回放</button>
+            <button type="button" id="spatial4dSpeedBtn" class="spatial-action-btn" title="切换 4D 播放倍速" data-i18n-title="holo.tlSpeedTitle">1×</button>
+            <div class="spatial-time-group" role="group" aria-label="4D 时间基准" data-i18n-aria="holo.tlBasisAria">
+              <button type="button" class="spatial-time-btn is-active" data-4d-basis="published" aria-pressed="true" data-i18n="holo.tlBasisPublished">发布演化</button>
+              <button type="button" class="spatial-time-btn" data-4d-basis="collected" aria-pressed="false" data-i18n="holo.tlBasisCollected">采集波次</button>
+            </div>
+            <div class="spatial-time-group" role="group" aria-label="4D 时空切片模式" data-i18n-aria="holo.tlModeAria">
+              <button type="button" class="spatial-time-btn is-active" data-4d-timemode="cumulative" aria-pressed="true" data-i18n="holo.tlModeCumulative">累计 ≤T</button>
+              <button type="button" class="spatial-time-btn" data-4d-timemode="slice" aria-pressed="false" data-i18n="holo.tlModeSlice">时空切片</button>
+            </div>
+          </div>
+          <div class="spatial-4d-tl-track-wrap">
+            <div id="spatial4dSparkline" class="spatial-4d-sparkline" aria-hidden="true"></div>
+            <label class="sr-only" for="spatial4dScrubber" data-i18n="holo.tlScrubberLabel">拖动 4D 时间轴游标</label>
+            <input id="spatial4dScrubber" class="spatial-4d-scrubber" type="range" min="0" max="1000" value="1000" step="1" />
+            <div id="spatial4dTicks" class="spatial-4d-ticks"></div>
+          </div>
+          <div class="spatial-4d-tl-readout">
+            <span id="spatial4dReadout" class="spatial-telemetry-line" data-i18n="holo.tlLatestReadout">最新全量</span>
+            <button type="button" id="spatial4dLatestBtn" class="spatial-action-btn" data-i18n="holo.tlLatestBtn">回到最新</button>
+          </div>
+        </div>
+
+        <!-- Bottom Spatial Telemetry & Pagination Deck (Focal Theater Mode) -->
+        <div id="spatialDeckBar" class="spatial-deck-bar is-hidden">
+          <div id="holoTelemetry" class="spatial-telemetry-line" aria-live="polite" data-i18n="holo.telemetryLoading">正在同步实时空间情报...</div>
+          <div id="spatialPagination" class="spatial-pagination">
+            <button type="button" id="spatialPrevPageBtn" class="spatial-action-btn" disabled data-i18n="holo.prevGroup">上一组</button>
+            <span id="spatialPageIndicator" class="spatial-page-indicator">1 / 1</span>
+            <button type="button" id="spatialNextPageBtn" class="spatial-action-btn" disabled data-i18n="holo.nextGroup">下一组</button>
+          </div>
+        </div>
+
+        <div id="holoFallbackNotice" class="inline-notice is-hidden" role="status"></div>
+        <div id="holoTableWrap" class="a11y-table-wrap spatial-table-wrap is-hidden"></div>
+      </div>
+    </section>
+
+    <!-- WORKSPACE 2: BRIEFING READER & ENTITY EVOLUTION TIMELINE -->
+    <section id="ws-briefing" class="workspace-panel is-hidden" aria-label="每日简报与实体演化" data-i18n-aria="briefing.aria">
+      <section class="panel panel-gap" aria-labelledby="briefReaderHeading">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h2 id="briefReaderHeading" class="panel-title" data-i18n="briefing.heading">今日 5 分钟核心简报</h2>
+            <span id="briefMeta" class="meta-mono" data-i18n="briefing.metaDefault">自动按 P0 突发、竞品、Agent/开源与价格变动编排</span>
+          </div>
+          <div class="panel-tools">
+            <label class="sr-only" for="briefHistorySelect" data-i18n="briefing.selectLabel">切换历史简报</label>
+            <select id="briefHistorySelect" class="control-select control-select-sm" aria-label="切换历史简报" data-i18n-aria="briefing.selectLabel">
+              <option value="" data-i18n="briefing.loading">加载中...</option>
+            </select>
+            <button type="button" id="genDailyBriefBtn" class="btn-secondary btn-sm" data-i18n="briefing.genDaily">生成今日简报</button>
+            <button type="button" id="genWeeklyBriefBtn" class="btn-ghost btn-sm" data-i18n="briefing.genWeekly">生成周报</button>
+            <button type="button" id="genMonthlyBriefBtn" class="btn-ghost btn-sm" data-i18n="briefing.genMonthly">生成月报</button>
+          </div>
+        </div>
+        <div id="briefReaderWrap" class="brief-reader">
+          <div class="list-skeleton"></div>
+          <div class="list-skeleton"></div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="entityTimelineHeading">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h2 id="entityTimelineHeading" class="panel-title" data-i18n="briefing.entityHeading">实体与竞品演化时间线</h2>
+            <span id="entityTimelineMeta" class="meta-mono" data-i18n="briefing.entityMetaDefault">按天纵向追踪版本发布、调价与社区争议</span>
+          </div>
+          <div class="panel-tools" role="group" aria-label="实体追踪周期" data-i18n-aria="briefing.entityDaysAria">
+            <button type="button" class="seg-btn" data-entity-days="7" data-i18n="briefing.days7">近 7 天</button>
+            <button type="button" class="seg-btn is-active" data-entity-days="30" data-i18n="briefing.days30">近 30 天</button>
+            <button type="button" class="seg-btn" data-entity-days="90" data-i18n="briefing.days90">近 90 天</button>
+          </div>
+        </div>
+        <div id="entityPresetsBar" class="entity-chips" role="group" aria-label="预设追踪实体" data-i18n-aria="briefing.presetsAria"></div>
+        <form id="entitySearchForm" class="inline-form">
+          <label class="sr-only" for="entitySearchInput" data-i18n="briefing.entitySearchLabel">自定义追踪实体</label>
+          <input id="entitySearchInput" type="text" placeholder="输入任意实体或产品名（如 DeepSeek、Claude Code、ComfyUI、vLLM）" data-i18n-placeholder="briefing.entitySearchPlaceholder" />
+          <button type="submit" class="btn-secondary" data-i18n="briefing.trackEntity">追踪演化</button>
+        </form>
+        <div id="entitySummaryStrip" class="reconcile-strip"></div>
+        <div id="entityTimelineList" class="timeline-feed"></div>
+      </section>
+    </section>
+
+    <!-- WORKSPACE 3: INTELLIGENCE STREAM -->
+    <section id="ws-stream" class="workspace-panel is-hidden" aria-label="情报流" data-i18n-aria="stream.aria">
+      <section class="panel" aria-labelledby="streamHeading">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h2 id="streamHeading" class="panel-title" data-i18n="stream.heading">多维筛选与情报列表</h2>
+            <span id="streamCountMeta" class="meta-mono">--</span>
+          </div>
+        </div>
+        <div class="facet-bar">
+          <label class="facet-field">
+            <span data-i18n="stream.facetScope">业务类型</span>
+            <select id="facetScope">
+              <option value="signal" data-i18n="stream.scopeSignalOnly">常规情报</option>
+              <option value="signal_discovery" data-i18n="stream.scopeSignalDiscovery">常规 + Hunter 发现</option>
+              <option value="discovery" data-i18n="stream.scopeDiscoveryOnly">仅 Hunter 发现</option>
+              <option value="baseline" data-i18n="stream.scopeBaselineOnly">仅网页基线</option>
+              <option value="diff" data-i18n="stream.scopeDiffOnly">仅网页变更</option>
+              <option value="active" data-i18n="stream.scopeActive">全部结构化</option>
+              <option value="all" data-i18n="stream.scopeAll">全部（含历史未分析）</option>
+            </select>
+          </label>
+          <label class="facet-field">
+            <span data-i18n="stream.facetMode">分析方式</span>
+            <select id="facetMode">
+              <option value="" data-i18n="overview.all">全部</option>
+              <option value="llm" data-i18n="mode.llm">LLM 精析</option>
+              <option value="fallback" data-i18n="mode.fallback">规则初筛</option>
+              <option value="legacy" data-i18n="mode.legacy">历史未分析</option>
+            </select>
+          </label>
+          <label class="facet-field">
+            <span data-i18n="stream.facetTier">优先级</span>
+            <select id="facetTier">
+              <option value="" data-i18n="overview.all">全部</option>
+              <option value="P0" data-i18n="stream.tierP0">P0 紧急</option>
+              <option value="P1" data-i18n="stream.tierP1">P1 重要</option>
+              <option value="P2" data-i18n="stream.tierP2">P2 常规</option>
+            </select>
+          </label>
+          <label class="facet-field">
+            <span data-i18n="stream.facetEvidence">证据状态</span>
+            <select id="facetEvidence">
+              <option value="" data-i18n="overview.all">全部</option>
+              <option value="complete" data-i18n="stream.evComplete">完整映射</option>
+              <option value="primary_only" data-i18n="stream.evPrimary">仅原文主证</option>
+              <option value="partial" data-i18n="stream.evPartial">历史映射缺失</option>
+              <option value="source_only" data-i18n="stream.evSourceOnly">规则原链接</option>
+            </select>
+          </label>
+          <label class="facet-field">
+            <span data-i18n="stream.facetDelivery">投递状态</span>
+            <select id="facetDelivery">
+              <option value="" data-i18n="overview.all">全部</option>
+              <option value="sent" data-i18n="stream.delivSent">已推送（外部通知）</option>
+              <option value="archived" data-i18n="stream.delivArchived">仅本地归档</option>
+              <option value="suppressed_rate_limit" data-i18n="stream.delivRateLimit">频控延迟</option>
+              <option value="suppressed_dnd" data-i18n="stream.delivDnd">免打扰延迟</option>
+              <option value="pending" data-i18n="stream.delivPending">排队待发</option>
+              <option value="none" data-i18n="stream.delivNone">未触发推送</option>
+            </select>
+          </label>
+          <label class="facet-field facet-grow">
+            <span data-i18n="stream.facetQuery">全文检索 (FTS5)</span>
+            <input id="facetQuery" type="search" placeholder="输入模型、公司、技术关键词..." data-i18n-placeholder="stream.queryPlaceholder" />
+          </label>
+          <div class="facet-actions">
+            <button type="button" id="streamApplyBtn" class="btn-secondary" data-i18n="stream.apply">筛选</button>
+            <button type="button" id="streamResetBtn" class="btn-ghost" data-i18n="stream.reset">重置</button>
+          </div>
+        </div>
+        <div id="streamList" class="event-list"></div>
+      </section>
+    </section>
+
+    <!-- WORKSPACE 3: HUNTER & SOURCES -->
+    <section id="ws-hunter" class="workspace-panel is-hidden" aria-label="Hunter 与信源" data-i18n-aria="hunter.aria">
+      <section class="panel panel-gap" aria-labelledby="hunterPoolHeading">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h2 id="hunterPoolHeading" class="panel-title" data-i18n="hunter.poolHeading">Hunter 候选源池与一键晋升</h2>
+            <span id="hunterPoolMeta" class="meta-caption" data-i18n="hunter.poolMeta">晋升前自动执行 OWASP SSRF 公网校验与源格式核验</span>
+          </div>
+        </div>
+        <form id="hunterRunForm" class="inline-form">
+          <label class="sr-only" for="hunterQueryInput" data-i18n="hunter.queryLabel">主动探索主题</label>
+          <input id="hunterQueryInput" type="text" placeholder="输入自定义发现方向（留空按 10 维画像自动预算搜索）" data-i18n-placeholder="hunter.queryPlaceholder" />
+          <button type="submit" id="hunterRunBtn" class="btn-secondary" data-i18n="hunter.runBtn">运行受控 Hunter</button>
+        </form>
+        <div id="hunterFeedbackMsg" class="inline-notice is-hidden" role="status"></div>
+        <div id="hunterTableWrap" class="table-scroll"></div>
+      </section>
+
+      <div class="grid-secondary">
+        <section class="panel" aria-labelledby="activeSourcesHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="activeSourcesHeading" class="panel-title" data-i18n="hunter.activeSourcesHeading">已激活雷达、网页哨兵与健康状态</h2>
+              <span id="activeSourcesMeta" class="meta-mono">--</span>
+            </div>
+          </div>
+          <form id="manualSourceForm" class="manual-source-form">
+            <label class="sr-only" for="manualKindSelect" data-i18n="hunter.manualKindLabel">监控源类型</label>
+            <select id="manualKindSelect" aria-label="监控源类型" data-i18n-aria="hunter.manualKindLabel">
+              <option value="horizon_rss" data-i18n="hunter.kindRss">RSS / Atom</option>
+              <option value="x_rss" data-i18n="hunter.kindX">X / Twitter (RSSHub / RSS 桥接)</option>
+              <option value="horizon_github_release" data-i18n="hunter.kindGh">GitHub Release</option>
+              <option value="horizon_telegram" data-i18n="hunter.kindTg">Telegram 公开频道</option>
+              <option value="webpage_watch" data-i18n="hunter.kindWatch">网页定价/政策哨兵</option>
+            </select>
+            <label class="sr-only" for="manualNameInput" data-i18n="hunter.manualNameLabel">名称</label>
+            <input id="manualNameInput" type="text" placeholder="名称（选填）" data-i18n-placeholder="hunter.manualNamePlaceholder" />
+            <label class="sr-only" for="manualTargetInput" data-i18n="hunter.manualTargetLabel">链接或仓库/频道</label>
+            <input id="manualTargetInput" type="text" placeholder="URL、owner/repo 或 @channel" data-i18n-placeholder="hunter.manualTargetPlaceholder" required />
+            <button type="submit" id="manualSourceBtn" class="btn-secondary" data-i18n="hunter.manualSubmit">校验并添加</button>
+          </form>
+          <div id="manualSourceMsg" class="inline-notice is-hidden" role="status"></div>
+          <div id="activeSourcesList" class="compact-list"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="profileManageHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="profileManageHeading" class="panel-title" data-i18n="hunter.profileHeading">用户关注方向配置</h2>
+              <span class="meta-caption" data-i18n="hunter.profileCaption">调整权重与关键词直接影响预评分与盲区评估</span>
+            </div>
+          </div>
+          <form id="topicForm" class="topic-form">
+            <label class="sr-only" for="topicIdInput" data-i18n="hunter.topicIdPlaceholder">方向 ID</label>
+            <input id="topicIdInput" type="text" placeholder="方向 ID" data-i18n-placeholder="hunter.topicIdPlaceholder" required />
+            <label class="sr-only" for="topicNameInput" data-i18n="hunter.topicNamePlaceholder">方向名称</label>
+            <input id="topicNameInput" type="text" placeholder="方向名称" data-i18n-placeholder="hunter.topicNamePlaceholder" required />
+            <label class="sr-only" for="topicKeywordsInput" data-i18n="hunter.topicKwPlaceholder">关键词</label>
+            <input id="topicKeywordsInput" type="text" placeholder="关键词（逗号分隔）" data-i18n-placeholder="hunter.topicKwPlaceholder" required />
+            <label class="sr-only" for="topicWeightInput">Weight</label>
+            <input id="topicWeightInput" type="number" min="0" max="3" step="0.1" value="1.5" />
+            <button type="submit" id="topicSaveBtn" class="btn-secondary" data-i18n="hunter.topicSave">保存方向</button>
+          </form>
+          <div id="profileTopicsList" class="compact-list"></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- WORKSPACE 4: MEMORY & OPS -->
+    <section id="ws-memory" class="workspace-panel is-hidden" aria-label="记忆与运维" data-i18n-aria="memory.aria">
+      <div class="grid-secondary">
+        <section class="panel" aria-labelledby="qaHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="qaHeading" class="panel-title" data-i18n="memory.qaHeading">历史情报多轮可追溯问答</h2>
+              <span class="meta-caption" data-i18n="memory.qaCaption">严格基于本地 SQLite 记忆库，支持上下文追问，点击 [M#] 直接打开对应证据抽屉</span>
+            </div>
+            <div class="panel-tools">
+              <button type="button" id="askClearBtn" class="btn-ghost btn-sm" data-i18n="memory.qaClear">清空对话</button>
+              <button type="button" id="weeklyBriefBtn" class="btn-secondary btn-sm" data-i18n="memory.weeklyReport">生成 7 天周报</button>
+            </div>
+          </div>
+          <div id="askChatLog" class="qa-chat-log">
+            <p class="empty-hint" data-i18n="memory.qaEmptyHint">输入问题开始多轮检索历史记忆，例如先问「最近 Coding Agent 有什么动态」，再追问「对比 Claude Code、Codex 和 Cline 的改动」。</p>
+          </div>
+          <form id="askForm" class="inline-form">
+            <label class="sr-only" for="askQuestionInput" data-i18n="memory.qaInputLabel">历史情报提问</label>
+            <input id="askQuestionInput" type="text" placeholder="输入问题或继续追问..." data-i18n-placeholder="memory.qaInputPlaceholder" required />
+            <button type="submit" id="askSubmitBtn" class="btn-secondary" data-i18n="memory.qaSubmit">检索并回答</button>
+          </form>
+        </section>
+
+        <section class="panel" aria-labelledby="researchHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="researchHeading" class="panel-title" data-i18n="memory.researchHeading">深度研究与事件聚类</h2>
+              <span id="researchCountMeta" class="meta-mono">--</span>
+            </div>
+          </div>
+          <div id="researchListWrap" class="compact-list"></div>
+        </section>
+      </div>
+
+      <div class="grid-secondary">
+        <section class="panel" aria-labelledby="deliverySettingsHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="deliverySettingsHeading" class="panel-title" data-i18n="memory.deliveryHeading">推送通道、阈值与静默设置</h2>
+              <span id="deliveryChannelsMeta" class="meta-caption" data-i18n="memory.deliveryCaption">配置手机通知、静默时段与告警阈值，敏感凭据仅以 0600 落盘</span>
+            </div>
+            <button type="button" id="testDeliveryBtn" class="btn-secondary btn-sm" data-i18n="memory.testDelivery">一键发送测试通知</button>
+          </div>
+          <div id="channelStatusBadges" class="badge-row ops-badge-row"></div>
+          <form id="deliverySettingsForm" class="settings-grid">
+            <label class="facet-field">
+              <span data-i18n="memory.setP0">P0 紧急阈值</span>
+              <input id="setP0Input" type="number" min="0" max="10" step="0.1" />
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setP1">P1 重要阈值</span>
+              <input id="setP1Input" type="number" min="0" max="10" step="0.1" />
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setP2">P2 归档阈值</span>
+              <input id="setP2Input" type="number" min="0" max="10" step="0.1" />
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setDndStart">免打扰开始</span>
+              <input id="setDndStartInput" type="text" placeholder="23:00" />
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setDndEnd">免打扰结束</span>
+              <input id="setDndEndInput" type="text" placeholder="07:30" />
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setMaxHour">每小时推送上限</span>
+              <input id="setMaxHourInput" type="number" min="1" max="120" step="1" />
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setMaxDay">每日推送上限</span>
+              <input id="setMaxDayInput" type="number" min="1" max="500" step="1" />
+            </label>
+            <label class="facet-field settings-span2">
+              <span data-i18n="memory.setNtfyUrl">ntfy 服务地址</span>
+              <input id="setNtfyUrlInput" type="url" placeholder="http://127.0.0.1:18521" />
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setNtfyTopic">ntfy Topic</span>
+              <input id="setNtfyTopicInput" type="text" placeholder="argus-intel" />
+            </label>
+            <label class="facet-field settings-span2">
+              <span data-i18n="memory.setWebhook">Webhook 地址（飞书 / 企微 / 自定义 HTTPS）</span>
+              <input id="setWebhookInput" type="url" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+            </label>
+            <label class="facet-field settings-span2">
+              <span data-i18n="memory.setApprise">Apprise 手机通道（每行一条，如 tgram://bot/chat 或 mailto://...；留空不改动现有 0600 密钥）</span>
+              <textarea id="setAppriseInput" rows="2" placeholder="tgram://BOT_TOKEN/CHAT_ID"></textarea>
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setRedditId">Reddit Client ID（选填）</span>
+              <input id="setRedditIdInput" type="text" placeholder="留空不改动" data-i18n-placeholder="memory.keepEmptyPlaceholder" autocomplete="off" />
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setRedditSecret">Reddit Secret（选填）</span>
+              <input id="setRedditSecretInput" type="password" placeholder="留空不改动" data-i18n-placeholder="memory.keepEmptyPlaceholder" autocomplete="new-password" />
+            </label>
+            <div class="settings-actions settings-span2">
+              <button type="submit" id="saveDeliveryBtn" class="btn-secondary" data-i18n="memory.saveDelivery">保存推送与阈值设置</button>
+            </div>
+          </form>
+          <div id="deliveryTestResult" class="inline-notice is-hidden" role="status"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="opsAutomationHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="opsAutomationHeading" class="panel-title" data-i18n="memory.opsHeading">全自动调度与备份恢复演练</h2>
+              <span id="opsBackupMeta" class="meta-mono">--</span>
+            </div>
+            <div class="panel-tools">
+              <button type="button" id="runBackupVerifyBtn" class="btn-secondary btn-sm" data-i18n="memory.runBackup">立即备份并校验恢复</button>
+              <button type="button" id="archiveLegacyBtn" class="btn-ghost btn-sm" data-i18n="memory.archiveLegacy">归档历史空壳</button>
+            </div>
+          </div>
+          <div id="schedulerTableWrap" class="table-scroll"></div>
+          <h3 class="drawer-sec-title ops-sub-heading" data-i18n="memory.backupAuditHeading">SQLite 备份完整性校验记录</h3>
+          <div id="backupAuditWrap" class="table-scroll"></div>
+        </section>
+      </div>
+
+      <div class="grid-secondary" id="mobileVoiceSection">
+        <section class="panel" aria-labelledby="voiceConfigHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="voiceConfigHeading" class="panel-title" data-i18n="memory.voiceHeading">J.A.R.V.I.S. 语音播报、多语言与隐私引擎</h2>
+              <span id="voiceConfigMeta" class="meta-caption" data-i18n="memory.voiceCaption">支持中英神经语音、全局输出语言切换或零云端纯本地浏览器朗读</span>
+            </div>
+            <button type="button" id="testVoiceSpeakBtn" class="btn-secondary btn-sm" data-i18n="memory.testVoice">本机试听播报</button>
+          </div>
+          <form id="voiceSettingsForm" class="settings-grid voice-settings-grid">
+            <label class="facet-field">
+              <span data-i18n="memory.setLang">系统默认语言（分析/简报/语音）</span>
+              <select id="setSystemLangSelect">
+                <option value="zh-CN" data-i18n="memory.langZh">简体中文 (zh-CN)</option>
+                <option value="en" data-i18n="memory.langEn">English (en)</option>
+              </select>
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setVoiceEngine">语音引擎（隐私选项）</span>
+              <select id="setVoiceEngineSelect">
+                <option value="edge_tts" data-i18n="memory.engineEdge">Edge 神经语音（高清 MP3，仅发摘要文本）</option>
+                <option value="browser_only" data-i18n="memory.engineBrowser">仅本地浏览器语音（零云端发送）</option>
+              </select>
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setVoiceName">播报音色</span>
+              <select id="setVoiceNameSelect">
+                <option value="zh-CN-YunxiNeural" data-i18n-voice="zh-CN-YunxiNeural">云希 · 沉稳贾维斯男声（中文推荐）</option>
+                <option value="zh-CN-YunjianNeural" data-i18n-voice="zh-CN-YunjianNeural">云健 · 新闻播音男声（中文）</option>
+                <option value="zh-CN-XiaoxiaoNeural" data-i18n-voice="zh-CN-XiaoxiaoNeural">晓晓 · 清晰知性女主播（中文）</option>
+                <option value="zh-CN-XiaoyiNeural" data-i18n-voice="zh-CN-XiaoyiNeural">晓伊 · 轻快播报女声（中文）</option>
+                <option value="en-US-AndrewNeural" data-i18n-voice="en-US-AndrewNeural">Andrew · 沉稳贾维斯男声（英文推荐）</option>
+                <option value="en-GB-RyanNeural" data-i18n-voice="en-GB-RyanNeural">Ryan · 英式管家男声（英文）</option>
+                <option value="en-US-GuyNeural" data-i18n-voice="en-US-GuyNeural">Guy · 新闻主播男声（英文）</option>
+                <option value="en-US-AriaNeural" data-i18n-voice="en-US-AriaNeural">Aria · 清晰知性女主播（英文）</option>
+              </select>
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setVoiceRate">播报语速</span>
+              <select id="setVoiceRateSelect">
+                <option value="-10%" data-i18n="memory.rateSlow">稍慢 (-10%)</option>
+                <option value="+0%" data-i18n="memory.rateNormal">标准 (0%)</option>
+                <option value="+6%" data-i18n="memory.rateFastRec">干练 (+6% 推荐)</option>
+                <option value="+15%" data-i18n="memory.rateFast">快速 (+15%)</option>
+              </select>
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setVoiceTitle">播报称呼</span>
+              <input id="setVoiceTitleInput" type="text" maxlength="24" placeholder="指挥官" data-i18n-placeholder="memory.voiceTitlePlaceholder" />
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setVoiceAuto">采集后自动触发播报</span>
+              <select id="setVoiceAutoSelect">
+                <option value="true" data-i18n="memory.voiceAutoOn">开启（按自动播报镜头过滤）</option>
+                <option value="false" data-i18n="memory.voiceAutoOff">关闭（仅手动或定时简报）</option>
+              </select>
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setVoiceMinTier">无镜头时最低自动播报等级</span>
+              <select id="setVoiceMinTierSelect">
+                <option value="P0" data-i18n="memory.minTierP0">仅 P0 紧急</option>
+                <option value="P1" data-i18n="memory.minTierP1">P0 + P1 重要</option>
+                <option value="P2" data-i18n="memory.minTierP2">全部（含 P2）</option>
+              </select>
+            </label>
+            <label class="facet-field settings-span2">
+              <span data-i18n="memory.setMobileBase">手机访问基址（留空自动识别 Tailscale HTTPS / 局域网 IP）</span>
+              <input id="setMobileBaseUrlInput" type="url" placeholder="https://your-host.tailnet.ts.net:18520" />
+            </label>
+            <label class="facet-field settings-span2">
+              <span data-i18n="memory.setTailscaleLogin">允许的 Tailscale 账号（防 tailnet 内他人访问，留空默认仅限本机机主）</span>
+              <input id="setTailscaleLoginInput" type="text" placeholder="自动锁定本机 Tailscale 账号" data-i18n-placeholder="memory.tailscaleLoginPlaceholder" />
+            </label>
+            <div class="settings-actions settings-span2">
+              <button type="submit" id="saveVoiceSettingsBtn" class="btn-secondary" data-i18n="memory.saveVoice">保存语言与语音互联配置</button>
+            </div>
+          </form>
+          <div id="voiceSettingsNotice" class="inline-notice is-hidden" role="status"></div>
+          <h3 class="drawer-sec-title ops-sub-heading" data-i18n="memory.voiceHistoryHeading">最近语音播报记录</h3>
+          <div id="voiceHistoryList" class="compact-list"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="mobilePairingHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="mobilePairingHeading" class="panel-title" data-i18n="memory.pairingHeading">手机安全扫码配对与锁屏自动化</h2>
+              <span id="mobileEndpointMeta" class="meta-mono">--</span>
+            </div>
+            <button type="button" id="issueMobileQrBtn" class="btn-secondary btn-sm" data-i18n="memory.issueQr">生成一次性扫码配对码</button>
+          </div>
+          <div id="mobileQrContainer" class="mobile-qr-box is-hidden">
+            <div id="mobileQrSlot" class="mobile-qr-slot"></div>
+            <div class="mobile-qr-info">
+              <strong id="mobileQrUrlText" class="meta-mono"></strong>
+              <span id="mobileQrCountdown" class="meta-caption" data-i18n="memory.qrTtlNote">一次性配对码 120 秒内有效，扫码兑换后立即作废。</span>
+              <span class="meta-caption" data-i18n="memory.qrScopeNote">手机端仅授予只读语音播报最小权限，严格隔离管理设置接口。</span>
+            </div>
+          </div>
+
+          <div class="mobile-modes-guide">
+            <h3 class="drawer-sec-title" data-i18n="memory.mobileGuideHeading">手机自动播报三种互补方案</h3>
+            <ul class="epistemic-list">
+              <li><strong data-i18n="memory.mobileGuide1Label">前台/支架实时声波播报：</strong><span data-i18n="memory.mobileGuide1Text">手机扫码打开 /mobile 点击“开启实时自动播报”，通过 Tailscale HTTPS + SSE 实时自动出声。</span></li>
+              <li><strong data-i18n="memory.mobileGuide2Label">iOS 快捷指令 / Android MacroDroid 锁屏自动朗读：</strong><span data-i18n="memory.mobileGuide2Text">点击下方生成只读令牌，配合 GET /api/voice/latest.json 或 .mp3，完全锁屏亦可自动朗读。</span></li>
+              <li><strong data-i18n="memory.mobileGuide3Label">Telegram / 飞书 / ntfy 后台推送：</strong><span data-i18n="memory.mobileGuide3Text">锁屏秒级弹窗提醒，不携带长期 Token，点开手机伴侣即听。</span></li>
+            </ul>
+            <div class="panel-tools">
+              <button type="button" id="rotateShortcutTokenBtn" class="btn-secondary btn-sm" data-i18n="memory.rotateShortcut">生成/轮换锁屏快捷指令令牌</button>
+              <button type="button" id="revokeAllMobileBtn" class="btn-ghost btn-sm" data-i18n="memory.revokeAllMobile">一键吊销全部手机</button>
+            </div>
+            <div id="shortcutTokenBox" class="inline-notice is-hidden" role="status"></div>
+          </div>
+
+          <h3 class="drawer-sec-title ops-sub-heading" data-i18n="memory.pairedDevicesHeading">已安全配对的手机设备</h3>
+          <div id="mobileDevicesList" class="compact-list"></div>
+        </section>
+      </div>
+
+      <div class="grid-secondary">
+        <section class="panel" aria-labelledby="outboxHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="outboxHeading" class="panel-title" data-i18n="memory.outboxHeading">Outbox 推送与频控账本</h2>
+              <span id="outboxMeta" class="meta-caption" data-i18n="memory.outboxMeta">幂等去重 · 免打扰队列 · 指数退避重试</span>
+            </div>
+            <button type="button" id="flushOutboxBtn" class="btn-secondary btn-sm" data-i18n="memory.flushOutbox">刷新并重试队列</button>
+          </div>
+          <div id="outboxTableWrap" class="table-scroll"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="runsHeading">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <h2 id="runsHeading" class="panel-title" data-i18n="memory.runsHeading">最近采集运行记录</h2>
+              <span id="runsMeta" class="meta-mono">--</span>
+            </div>
+          </div>
+          <div id="runsTableWrap" class="table-scroll"></div>
+        </section>
+      </div>
+    </section>
+
+    <footer id="publicShowcaseFooter" class="public-showcase-footer is-hidden" role="contentinfo">
+      <span id="publicShowcaseFooterText">ARGUS 全球 AI 情报态势公开展示台 · 自动定时采集与 AI 结构化研判 · 仅展示摘要与原文溯源链接</span>
+    </footer>
+  </main>
+
+  <!-- RIGHT-HAND EVIDENCE INSPECTOR DRAWER -->
+  <div id="drawerBackdrop" class="drawer-backdrop is-hidden" aria-hidden="true"></div>
+  <aside id="evidenceDrawer" class="drawer is-hidden" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" tabindex="-1">
+    <div class="drawer-head">
+      <div class="drawer-title-group">
+        <div id="drawerBadges" class="badge-row"></div>
+        <h2 id="drawerTitle" class="drawer-title" data-i18n="drawer.title">证据审查</h2>
+      </div>
+      <button type="button" id="drawerCloseBtn" class="btn-icon" aria-label="关闭证据抽屉" title="关闭 (Esc)" data-i18n-aria="drawer.closeAria" data-i18n-title="drawer.closeTitle">
+        <svg class="icon-sm" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        </svg>
+      </button>
+    </div>
+    <div id="drawerBody" class="drawer-body"></div>
+    <div id="drawerFooter" class="drawer-footer"></div>
+  </aside>
+
+  <!-- INSTANT MOBILE QR PAIRING MODAL (Accessible from Topbar & 3D Holo) -->
+  <div id="qrModalBackdrop" class="drawer-backdrop is-hidden" aria-hidden="true"></div>
+  <div id="mobileQrModal" class="qr-modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle" tabindex="-1">
+    <div class="qr-modal-head">
+      <div>
+        <h2 id="qrModalTitle" class="drawer-title" data-i18n="qrModal.title">手机扫码连接 · 实时语音播报</h2>
+        <div id="qrModalEndpointMeta" class="meta-mono" data-i18n="qrModal.generating">正在生成一次性安全二维码...</div>
+      </div>
+      <button type="button" id="qrModalCloseBtn" class="btn-icon" aria-label="关闭手机扫码弹窗" title="关闭 (Esc)" data-i18n-aria="qrModal.closeAria" data-i18n-title="drawer.closeTitle">
+        <svg class="icon-sm" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        </svg>
+      </button>
+    </div>
+    <div class="qr-modal-body">
+      <div id="qrModalModeTabs" class="qr-mode-tabs" role="group" aria-label="手机连接网络模式" data-i18n-aria="qrModal.modesAria"></div>
+      <div class="qr-modal-stage">
+        <div id="qrModalSlot" class="qr-modal-slot" aria-live="polite" data-i18n="qrModal.slotLoading">正在生成二维码...</div>
+        <div id="qrModalUrlDisplay" class="meta-mono qr-modal-url"></div>
+        <div id="qrModalModeNote" class="meta-caption"></div>
+        <div id="qrModalCountdown" class="meta-caption" data-i18n="qrModal.defaultCountdown">使用 iPhone 原生相机扫码，打开 Safari 即自动安全配对</div>
+      </div>
+      <div class="qr-modal-actions">
+        <button type="button" id="qrModalRefreshBtn" class="btn-secondary btn-sm" data-i18n="qrModal.refresh">刷新二维码</button>
+        <button type="button" id="qrModalCopyLinkBtn" class="btn-secondary btn-sm" data-i18n="qrModal.copyLink">复制一次性配对链接</button>
+        <button type="button" id="qrModalTestSpeakBtn" class="btn-primary btn-sm" data-i18n="qrModal.testSpeak">推送测试语音到手机</button>
+        <button type="button" id="qrModalSettingsBtn" class="btn-ghost btn-sm" data-i18n="qrModal.settings">语音音色与锁屏设置</button>
+      </div>
+      <div class="qr-modal-devices-wrap">
+        <div class="qr-modal-subhead">
+          <span class="meta-caption" data-i18n="qrModal.pairedDevices">已配对手机设备</span>
+          <button type="button" id="qrModalRevokeAllBtn" class="btn-ghost btn-sm" data-i18n="qrModal.revokeAll">全部吊销</button>
+        </div>
+        <div id="qrModalDevicesList" class="compact-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MY CHANNELS, NOISE SUPPRESSION & BUDGET DRAWER -->
+  <div id="channelBackdrop" class="drawer-backdrop is-hidden" aria-hidden="true"></div>
+  <aside id="channelDrawer" class="drawer is-hidden" role="dialog" aria-modal="true" aria-labelledby="channelDrawerTitle" tabindex="-1">
+    <div class="drawer-head">
+      <div class="drawer-title-group">
+        <div class="badge-row">
+          <span class="pill pill-accent">精选漏斗规则</span>
+        </div>
+        <h2 id="channelDrawerTitle" class="drawer-title">定制我的关注与降噪规则</h2>
+      </div>
+      <button type="button" id="channelDrawerCloseBtn" class="btn-icon" aria-label="关闭定制关注抽屉" title="关闭 (Esc)">
+        <svg class="icon-sm" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        </svg>
+      </button>
+    </div>
+    <div id="channelDrawerBody" class="drawer-body"></div>
+  </aside>
+
+  <!-- QUICK MUTE KEYWORD MODAL -->
+  <div id="muteKwBackdrop" class="drawer-backdrop is-hidden" aria-hidden="true"></div>
+  <div id="muteKwModal" class="qr-modal mute-kw-modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="muteKwTitle" tabindex="-1">
+    <div class="qr-modal-head">
+      <div>
+        <h2 id="muteKwTitle" class="drawer-title">添加屏蔽关键词</h2>
+        <div id="muteKwSub" class="meta-caption">命中屏蔽词的新旧条目将自动从精选漏斗和 4D 星盘隐藏</div>
+      </div>
+      <button type="button" id="muteKwCloseBtn" class="btn-icon" aria-label="关闭屏蔽词弹窗" title="关闭 (Esc)">
+        <svg class="icon-sm" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        </svg>
+      </button>
+    </div>
+    <div id="muteKwBody" class="qr-modal-body"></div>
+  </div>
+
+  <div id="toast" class="toast is-hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/i18n.js?v=20261229-39" defer></script>
+  <script src="/static/vendor/echarts.min.js?v=5.6.0" defer></script>
+  <script src="/static/vendor/three.min.js?v=0.170.0" defer></script>
+  <script src="/static/jarvis3d.js?v=20261229-39" defer></script>
+  <script src="/static/app.js?v=20261229-39" defer></script>
+</body>
+</html>

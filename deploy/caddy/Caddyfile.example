@@ -1,0 +1,19 @@
+# ARGUS Public Read-Only Showcase — Caddy Automatic HTTPS Example
+# Replace `intel.example.com` with your real domain.
+# Note: Caddy automatically handles TLS certificates and forwards X-Forwarded-* headers.
+# For heavy traffic, pair Caddy with Cloudflare explicit Cache Rules for `/api/*` JSON responses.
+
+intel.example.com {
+    encode zstd gzip
+
+    @not_readonly {
+        not method GET HEAD
+    }
+    respond @not_readonly "Method Not Allowed" 405
+
+    reverse_proxy 127.0.0.1:18525 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

@@ -1,0 +1,482 @@
+{
+  "db_path": "data/argus.sqlite3",
+  "aurelis_base_url": "https://api.openai.com/v1",
+  "aurelis_model": "gpt-4o-mini",
+  "aurelis_key_file": "data/secrets/llm.key",
+  "llm_enabled": true,
+  "llm_max_items_per_run": 10,
+  "llm_max_tokens": 3072,
+  "request_timeout_seconds": 20,
+  "max_items_per_run": 120,
+  "collection_hours": 72,
+  "sources": [
+    {
+      "kind": "horizon_hn",
+      "name": "Hacker News (Horizon + Comments)",
+      "max_items": 12,
+      "min_score": 40,
+      "tags": [
+        "tech",
+        "ai",
+        "ai-industry"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "Simon Willison Weblog",
+      "url": "https://simonwillison.net/atom/everything/",
+      "max_items": 6,
+      "extract_full_text": true,
+      "tags": [
+        "ai-agent-harness",
+        "github-oss"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "OpenAI News",
+      "url": "https://openai.com/news/rss.xml",
+      "max_items": 6,
+      "extract_full_text": true,
+      "tags": [
+        "frontier-labs",
+        "openai",
+        "pricing-service-changes"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "Google AI Blog",
+      "url": "https://blog.google/technology/ai/rss/",
+      "max_items": 6,
+      "extract_full_text": true,
+      "tags": [
+        "frontier-labs",
+        "google"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "DeepMind Blog",
+      "url": "https://deepmind.google/blog/rss.xml",
+      "max_items": 6,
+      "extract_full_text": true,
+      "tags": [
+        "frontier-labs",
+        "google",
+        "ai-industry"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "Qwen 官方博客",
+      "url": "https://qwenlm.github.io/blog/index.xml",
+      "max_items": 6,
+      "extract_full_text": true,
+      "tags": [
+        "frontier-labs",
+        "competitors",
+        "ai-industry",
+        "github-oss"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "HuggingFace Blog",
+      "url": "https://huggingface.co/blog/feed.xml",
+      "max_items": 6,
+      "extract_full_text": true,
+      "tags": [
+        "github-oss",
+        "ai-industry",
+        "ai-video-image"
+      ]
+    },
+    {
+      "kind": "hf_daily_papers",
+      "name": "HuggingFace Daily Papers",
+      "url": "https://huggingface.co/api/daily_papers?limit=8",
+      "max_items": 8,
+      "tags": [
+        "ai-industry",
+        "ai-video-image",
+        "ai-agent-harness"
+      ]
+    },
+    {
+      "kind": "horizon_github_release",
+      "name": "Claude Code Releases",
+      "repo": "anthropics/claude-code",
+      "max_items": 4,
+      "tags": [
+        "ai-agent-harness",
+        "frontier-labs",
+        "competitors"
+      ]
+    },
+    {
+      "kind": "horizon_github_release",
+      "name": "OpenAI Codex Releases",
+      "repo": "openai/codex",
+      "max_items": 4,
+      "tags": [
+        "ai-agent-harness",
+        "frontier-labs",
+        "competitors"
+      ]
+    },
+    {
+      "kind": "horizon_github_release",
+      "name": "Cline Coding Agent Releases",
+      "repo": "cline/cline",
+      "max_items": 4,
+      "tags": [
+        "ai-agent-harness",
+        "competitors",
+        "github-oss"
+      ]
+    },
+    {
+      "kind": "horizon_github_release",
+      "name": "OpenHands Coding Agent Releases",
+      "repo": "All-Hands-AI/OpenHands",
+      "max_items": 3,
+      "tags": [
+        "ai-agent-harness",
+        "competitors",
+        "github-oss"
+      ]
+    },
+    {
+      "kind": "horizon_github_release",
+      "name": "ComfyUI Releases (AI 图像/视频)",
+      "repo": "comfyanonymous/ComfyUI",
+      "max_items": 3,
+      "tags": [
+        "ai-video-image",
+        "github-oss"
+      ]
+    },
+    {
+      "kind": "horizon_github_release",
+      "name": "LTX-Video Releases (AI 视频生成)",
+      "repo": "Lightricks/LTX-Video",
+      "max_items": 3,
+      "tags": [
+        "ai-video-image",
+        "github-oss"
+      ]
+    },
+    {
+      "kind": "horizon_github_release",
+      "name": "vLLM 推理引擎 Releases",
+      "repo": "vllm-project/vllm",
+      "max_items": 3,
+      "tags": [
+        "ai-industry",
+        "github-oss"
+      ]
+    },
+    {
+      "kind": "horizon_github_release",
+      "name": "SGLang 推理引擎 Releases",
+      "repo": "sgl-project/sglang",
+      "max_items": 3,
+      "tags": [
+        "ai-industry",
+        "github-oss"
+      ]
+    },
+    {
+      "kind": "horizon_github_release",
+      "name": "Horizon Releases",
+      "repo": "Thysrael/Horizon",
+      "max_items": 3,
+      "tags": [
+        "github-oss"
+      ]
+    },
+    {
+      "kind": "horizon_github_release",
+      "name": "Astral uv Releases",
+      "repo": "astral-sh/uv",
+      "max_items": 3,
+      "tags": [
+        "github-oss"
+      ]
+    },
+    {
+      "kind": "github_trending",
+      "name": "GitHub Trending Daily",
+      "url": "https://github.com/trending?since=daily",
+      "max_items": 8,
+      "tags": [
+        "github-oss"
+      ]
+    },
+    {
+      "kind": "horizon_telegram",
+      "name": "Telegram: 科技资讯 (zaihuapd)",
+      "channel": "zaihuapd",
+      "max_items": 8,
+      "tags": [
+        "telegram",
+        "ai-industry"
+      ]
+    },
+    {
+      "kind": "youtube_atom",
+      "name": "YouTube: OpenAI",
+      "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCXZCJLdBC09xxGZ6gcdrc6A",
+      "max_items": 4,
+      "tags": [
+        "youtube",
+        "frontier-labs"
+      ]
+    },
+    {
+      "kind": "bilibili_popular",
+      "name": "Bilibili 科技 AI 热门",
+      "url": "https://api.bilibili.com/x/web-interface/ranking/v2?rid=188&type=all",
+      "max_items": 6,
+      "tags": [
+        "bilibili",
+        "tech",
+        "ai-video-image"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "TechCrunch AI (创投/产品/商业)",
+      "url": "https://techcrunch.com/category/artificial-intelligence/feed/",
+      "max_items": 6,
+      "extract_full_text": false,
+      "tags": [
+        "ai-products-startups",
+        "business-models",
+        "competitors"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "Product Hunt Daily (新产品与创业)",
+      "url": "https://www.producthunt.com/feed",
+      "max_items": 5,
+      "extract_full_text": false,
+      "tags": [
+        "ai-products-startups",
+        "business-models"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "EFF Deeplinks (AI 政策与合规)",
+      "url": "https://www.eff.org/rss/updates.xml",
+      "max_items": 5,
+      "extract_full_text": false,
+      "tags": [
+        "policy-compliance"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "The Verge AI (竞品/政策/商业)",
+      "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+      "max_items": 5,
+      "extract_full_text": false,
+      "tags": [
+        "competitors",
+        "policy-compliance",
+        "ai-products-startups"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "Ars Technica AI & Tech",
+      "url": "https://feeds.arstechnica.com/arstechnica/technology-lab",
+      "max_items": 5,
+      "extract_full_text": false,
+      "tags": [
+        "policy-compliance",
+        "competitors",
+        "pricing-service-changes"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "Anthropic Status & Service Changes",
+      "url": "https://status.anthropic.com/history.atom",
+      "max_items": 4,
+      "extract_full_text": false,
+      "tags": [
+        "pricing-service-changes",
+        "frontier-labs"
+      ]
+    },
+    {
+      "kind": "horizon_rss",
+      "name": "OpenAI Status & Service Changes",
+      "url": "https://status.openai.com/history.atom",
+      "max_items": 4,
+      "extract_full_text": false,
+      "tags": [
+        "pricing-service-changes",
+        "frontier-labs"
+      ]
+    },
+    {
+      "kind": "horizon_reddit",
+      "name": "Reddit r/LocalLLaMA (需配置官方 OAuth)",
+      "subreddit": "LocalLLaMA",
+      "max_items": 6,
+      "min_score": 30,
+      "tags": [
+        "reddit",
+        "ai-industry"
+      ],
+      "enabled": false,
+      "disabled_reason": "匿名访问返回 HTTP 403；在「记忆与运维 → 推送与凭据设置」填写免费官方 Reddit OAuth 后即可合规恢复"
+    }
+  ],
+  "webpage_watches": [
+    {
+      "watch_id": "deepseek-pricing",
+      "name": "DeepSeek API 定价页",
+      "url": "https://api-docs.deepseek.com/quick_start/pricing",
+      "category": "pricing-service-changes",
+      "tags": [
+        "pricing",
+        "deepseek",
+        "competitors"
+      ],
+      "enabled": true
+    },
+    {
+      "watch_id": "deepseek-api-updates",
+      "name": "DeepSeek 官方模型与 API 更新日志",
+      "url": "https://api-docs.deepseek.com/updates",
+      "category": "frontier-labs",
+      "tags": [
+        "deepseek",
+        "frontier-labs",
+        "competitors"
+      ],
+      "enabled": true
+    },
+    {
+      "watch_id": "anthropic-release-notes",
+      "name": "Anthropic 官方发布说明与政策更新",
+      "url": "https://docs.anthropic.com/en/release-notes/overview",
+      "category": "policy-compliance",
+      "tags": [
+        "anthropic",
+        "frontier-labs",
+        "policy"
+      ],
+      "enabled": true
+    },
+    {
+      "watch_id": "anthropic-api-pricing",
+      "name": "Anthropic Claude API 官方定价页",
+      "url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "category": "pricing-service-changes",
+      "tags": [
+        "pricing",
+        "anthropic",
+        "frontier-labs",
+        "pricing-service-changes"
+      ],
+      "enabled": true
+    },
+    {
+      "watch_id": "anthropic-engineering",
+      "name": "Anthropic 官方工程博客",
+      "url": "https://www.anthropic.com/engineering",
+      "category": "ai-agent-harness",
+      "tags": [
+        "anthropic",
+        "ai-agent-harness",
+        "frontier-labs"
+      ],
+      "enabled": true
+    },
+    {
+      "watch_id": "openai-api-pricing",
+      "name": "OpenAI API 官方定价页",
+      "url": "https://openai.com/api/pricing/",
+      "category": "pricing-service-changes",
+      "tags": [
+        "pricing",
+        "openai",
+        "frontier-labs",
+        "pricing-service-changes"
+      ],
+      "enabled": true
+    },
+    {
+      "watch_id": "cursor-changelog",
+      "name": "Cursor 竞品更新日志",
+      "url": "https://www.cursor.com/changelog",
+      "category": "competitors",
+      "tags": [
+        "cursor",
+        "competitors",
+        "ai-agent-harness"
+      ],
+      "enabled": true
+    },
+    {
+      "watch_id": "runway-research",
+      "name": "Runway AI 视频研究动态",
+      "url": "https://runwayml.com/research",
+      "category": "ai-video-image",
+      "tags": [
+        "runway",
+        "ai-video-image",
+        "competitors"
+      ],
+      "enabled": true
+    }
+  ],
+  "hunter": {
+    "max_queries": 4,
+    "max_depth": 2,
+    "max_concurrency": 3,
+    "max_results_per_query": 4,
+    "stop_after_candidates": 10,
+    "timeout_seconds": 18.0
+  },
+  "delivery": {
+    "timezone": "Asia/Shanghai",
+    "p0_threshold": 8.2,
+    "p1_threshold": 6.5,
+    "p2_threshold": 4.5,
+    "quiet_hours_start": "23:00",
+    "quiet_hours_end": "07:30",
+    "p0_bypass_quiet_hours": true,
+    "max_pushes_per_hour": 8,
+    "max_pushes_per_day": 40,
+    "max_attempts": 4,
+    "base_backoff_seconds": 30,
+    "ntfy_base_url": "http://127.0.0.1:18521",
+    "ntfy_topic": "argus-intel",
+    "ntfy_auth_file": "data/secrets/ntfy.auth",
+    "apprise_urls_file": "data/secrets/apprise.urls",
+    "webhook_url": "",
+    "obsidian_dir": "data/obsidian",
+    "timeout_seconds": 15.0,
+    "daily_brief_hours": [
+      8,
+      20
+    ],
+    "weekly_brief_weekday": 6,
+    "weekly_brief_hour": 20,
+    "monthly_brief_day": 1,
+    "hunter_daily_hour": 6,
+    "backup_daily_hour": 3,
+    "backup_keep_count": 14,
+    "daily_llm_call_cap": 120,
+    "llm_provider": "aurelis",
+    "language": "zh-CN"
+  }
+}

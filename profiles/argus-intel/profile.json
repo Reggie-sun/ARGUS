@@ -1,0 +1,37 @@
+{
+  "id": "argus-intel",
+  "name": "ARGUS Global Intelligence",
+  "display_names": {
+    "zh": "ARGUS 全球情报"
+  },
+  "match": "match.md",
+  "analysis": "analysis.md",
+  "enrichment": {
+    "prompt": "enrichment.md",
+    "blocks": [
+      {
+        "id": "facts",
+        "type": "section",
+        "tools": [],
+        "primary": true
+      },
+      {
+        "id": "inferences",
+        "type": "section",
+        "tools": [],
+        "optional": true
+      },
+      {
+        "id": "rumors",
+        "type": "section",
+        "tools": [],
+        "optional": true
+      },
+      {
+        "id": "model_judgment",
+        "type": "section",
+        "tools": ["history_search", "web_search"]
+      }
+    ]
+  }
+}

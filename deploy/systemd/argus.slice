@@ -1,0 +1,12 @@
+[Unit]
+Description=ARGUS Combined Resource Protection Slice (Co-Host Safe on 2GB VPS)
+Before=slices.target
+
+[Slice]
+MemoryAccounting=true
+CPUAccounting=true
+# Cap ALL ARGUS services combined (public + scheduler + admin + cloudflared) so existing
+# co-hosted proxy/subscription services always retain >= 1 vCPU and ~1 GB RAM headroom.
+MemoryHigh=768M
+MemoryMax=1G
+CPUQuota=100%

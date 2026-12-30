@@ -1,0 +1,23 @@
+[Unit]
+Description=ARGUS Private Operator Admin Dashboard (Loopback-Only, No Scheduler)
+After=network-online.target
+
+[Service]
+Type=simple
+Slice=argus.slice
+User=argus
+Group=argus
+WorkingDirectory=/opt/argus
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-/opt/argus/data/secrets/argus.env
+# --interval 0 disables built-in scheduling so argus-scheduler.service is the SOLE scheduler.
+# NEVER expose port 18520 to the public internet; access via SSH tunnel only.
+ExecStart=/opt/argus/.venv/bin/python -m argus.cli --config /opt/argus/argus.config.json serve --host 127.0.0.1 --port 18520 --interval 0
+Restart=always
+RestartSec=5
+LimitCORE=0
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

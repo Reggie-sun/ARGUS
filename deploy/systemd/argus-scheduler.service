@@ -1,0 +1,25 @@
+[Unit]
+Description=ARGUS Single Background Collector, AI Analyzer & Atomic Public Snapshot Publisher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Slice=argus.slice
+User=argus
+Group=argus-pub
+UMask=0027
+WorkingDirectory=/opt/argus
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-/opt/argus/data/secrets/argus.env
+# Sole writer & scheduler process: collects every 30 min, generates daily/weekly briefs,
+# runs backups + retention, and atomically refreshes /opt/argus/data/public/argus-public.sqlite3.
+ExecStart=/opt/argus/.venv/bin/python -m argus.cli --config /opt/argus/argus.config.json run --interval 1800 --public-snapshot /opt/argus/data/public/argus-public.sqlite3
+Restart=always
+RestartSec=10
+LimitCORE=0
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,22 @@
+[Unit]
+Description=Cloudflare Named Tunnel for ARGUS Public Read-Only Showcase
+After=network-online.target argus-public.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Slice=argus.slice
+User=argus-pub
+Group=argus-pub
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --config /etc/cloudflared-argus/config.yml run
+Restart=always
+RestartSec=5
+LimitCORE=0
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadOnlyPaths=/etc/cloudflared-argus
+InaccessiblePaths=/opt/argus/data/secrets
+
+[Install]
+WantedBy=multi-user.target
