@@ -1,0 +1,31 @@
+[Unit]
+Description=ARGUS Route B Multi-Tenant Background Worker (Layer-1 Ingest, Event-Seq Scoring, Scheduled Briefings)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=argus
+Group=argus
+WorkingDirectory=/opt/argus
+# Dedicated least-privilege PostgreSQL role (`argus_worker`, ZERO BYPASSRLS, ZERO SUPERUSER).
+# Provide ARGUS_MT_DATABASE_URL (using argus_worker credentials), ARGUS_MT_KEY_ENC_SECRET,
+# optional AURELIS_API_KEY, and optional Phase 2C-1 market automation variables
+# (ARGUS_MT_ENABLE_MARKET_AUTOMATION=1, ARGUS_MARKET_PROVIDER_MODE, ARGUS_RESEND_API_KEY / SMTP,
+# ARGUS_WXPUSHER_APP_TOKEN) via 0600 EnvironmentFile:
+EnvironmentFile=-/etc/argus/argus-mt-worker.env
+ExecStart=/opt/argus/.venv/bin/python -m argus.mt.worker --interval 300
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/argus/data
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=768M
+
+[Install]
+WantedBy=multi-user.target

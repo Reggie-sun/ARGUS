@@ -10,6 +10,16 @@ User=argus-pub
 Group=argus-pub
 WorkingDirectory=/opt/argus
 Environment=PYTHONUNBUFFERED=1
+# Set canonical public origin to pin SEO canonical/OG/sitemap/RSS URLs and prevent Host-header poisoning:
+# Environment=ARGUS_PUBLIC_BASE_URL=https://intel.example.com
+# Optional search-engine verification meta tokens:
+# Environment=ARGUS_GOOGLE_SITE_VERIFICATION=
+# Environment=ARGUS_BING_SITE_VERIFICATION=
+# Environment=ARGUS_BAIDU_SITE_VERIFICATION=
+# Environment=ARGUS_SO360_SITE_VERIFICATION=
+# Environment=ARGUS_SOGOU_SITE_VERIFICATION=
+# Environment=ARGUS_TOUTIAO_SITE_VERIFICATION=
+# Environment=ARGUS_SHENMA_SITE_VERIFICATION=
 # Runs as dedicated low-privilege user `argus-pub` reading ONLY the atomic DELETE-mode public snapshot.
 # Zero access to /opt/argus/data/secrets or live writable /opt/argus/data/argus.sqlite3!
 ExecStart=/opt/argus/.venv/bin/python -m argus.cli --config /opt/argus/argus.config.json serve-public --host 127.0.0.1 --port 18525 --db /opt/argus/data/public/argus-public.sqlite3 --proxy-mode cloudflare

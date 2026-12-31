@@ -29,16 +29,18 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
 
+from .config import _normalize_url_origin
 from .i18n import normalize_language, resolve_item_summary, resolve_item_title
 from .models import DeliveryPolicy, Item, utc_now
 from .security import (
     USER_AGENT,
     SecurityError,
+    UnsafeURLError,
     create_safe_async_client,
     read_secret_file,
     redact_secrets,
@@ -194,6 +196,18 @@ def _load_ntfy_auth_header(auth_file: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {raw}"}
 
 
+def ntfy_origin(base_url: str) -> str:
+    origin = _normalize_url_origin(base_url)
+    return f"{origin[0]}://{origin[1]}:{origin[2]}" if origin else ""
+
+
+def ntfy_auth_hint(policy: DeliveryPolicy) -> str:
+    """Explain why the ntfy token is withheld, or return "" when it may be sent."""
+    if not policy.ntfy_auth_origin or policy.ntfy_auth_origin == ntfy_origin(policy.ntfy_base_url):
+        return ""
+    return "ntfy 令牌属于原地址，不会发送到新地址；请在投递设置中重新填写 ntfy 令牌"
+
+
 def _truncate_utf8(text: str, max_bytes: int) -> str:
     raw = (text or "").encode("utf-8")
     if len(raw) <= max_bytes:
@@ -229,10 +243,11 @@ async def send_ntfy_message_async(policy: DeliveryPolicy, payload: dict[str, Any
     if click_url.startswith(("http://", "https://")):
         json_body["click"] = click_url
 
+    auth_hint = ntfy_auth_hint(policy)
     headers = {
         "Content-Type": "application/json",
         "User-Agent": USER_AGENT,
-        **_load_ntfy_auth_header(policy.ntfy_auth_file),
+        **({} if auth_hint else _load_ntfy_auth_header(policy.ntfy_auth_file)),
     }
 
     allow_local = {(host, port)} if host in {"127.0.0.1", "localhost", "ntfy"} else None
@@ -245,7 +260,7 @@ async def send_ntfy_message_async(policy: DeliveryPolicy, payload: dict[str, Any
             async with create_safe_async_client(timeout=policy.timeout_seconds) as cli:
                 resp = await safe_async_request(cli, "POST", base, headers=headers, content=raw_bytes)
         if resp.status_code >= 400:
-            raise DeliveryError(f"ntfy HTTP {resp.status_code}")
+            raise DeliveryError(f"ntfy HTTP {resp.status_code}{f': {auth_hint}' if auth_hint else ''}")
     except DeliveryError:
         raise
     except Exception as exc:
@@ -296,55 +311,232 @@ ALLOWED_APPRISE_SCHEMES = frozenset({
     "wxwork", "dingtalk", "ntfy", "ntfys", "bark", "gotify", "gotifys",
     "pushover", "pover", "json", "jsons",
 })
-_APPRISE_HTTP_EQUIV_SCHEMES = frozenset({"json", "jsons", "ntfy", "ntfys", "gotify", "gotifys"})
+# Sent by ARGUS itself through SafeAsyncTransport. Apprise resolves the host again when it sends,
+# so a name that was public during validation could point to an internal address by then.
+# Each scheme maps to the URL options ARGUS supports.
+_APPRISE_HTTP_OPTIONS: dict[str, set[str]] = {"json": set(), "ntfy": {"token"}, "gotify": set()}
 
 
-async def validate_apprise_urls_async(urls: list[str]) -> list[str]:
-    """Validate Apprise URLs against safe scheme allowlist and public-IP SSRF checks (used at BOTH save and send time)."""
+class _HideRejectedUrls(logging.Filter):
+    """Apprise logs URLs it cannot load in full, including their tokens."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not re.match(r"(Unsupported|Unparseable)\b.*URL", str(record.msg))
+
+
+logging.getLogger("apprise").addFilter(_HideRejectedUrls())
+
+
+def _apprise_http_kind(url: str) -> str:
+    scheme = url.split("://", 1)[0].lower()
+    return scheme if scheme in _APPRISE_HTTP_OPTIONS else (scheme[:-1] if scheme in {"jsons", "ntfys", "gotifys"} else "")
+
+
+def _apprise_http_requests(url: str, title: str, body: str) -> list[tuple[str, dict[str, str], dict[str, Any]]]:
+    """Translate a json/ntfy/gotify Apprise URL into (url, headers, JSON body) requests."""
+    kind = _apprise_http_kind(url)
+    scheme = "https" if url.split("://", 1)[0].lower() != kind else "http"
+    try:
+        parsed = urlsplit(f"{scheme}://{url.split('://', 1)[1]}")
+        _ = parsed.port  # raises for an invalid port
+    except ValueError:
+        raise ValueError("Apprise 地址的主机或端口格式不正确") from None  # the original error quotes the address
+    options = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    unsupported = sorted(set(options) - _APPRISE_HTTP_OPTIONS[kind])
+    if unsupported:
+        raise ValueError(f"Apprise {kind} 地址不支持参数: {', '.join(unsupported)[:80]}")
+    base = f"{scheme}://{parsed.netloc}"
+    parts = [unquote(p) for p in parsed.path.split("/") if p]
+    if kind == "json":
+        payload = {"version": "1.0", "title": title, "message": body, "attachments": [], "type": "info"}
+        return [(f"{base}{parsed.path or '/'}", {}, payload)]
+    if not parts:
+        raise ValueError(f"Apprise {kind} 地址缺少主题或令牌")
+    if kind == "gotify":
+        prefix = parsed.path.rstrip("/").rsplit("/", 1)[0]
+        return [(f"{base}{prefix}/message", {"X-Gotify-Key": parts[-1]}, {"title": title, "message": body, "priority": 5})]
+    headers = {"Authorization": f"Bearer {options['token']}"} if options.get("token") else {}
+    return [(f"{base}/", headers, {"topic": topic, "title": title, "message": body}) for topic in parts]
+
+
+async def _check_host(url: str, allow_localhost_ports: set[tuple[str, int]] | None) -> str:
+    """Validate the host of an http(s) URL and return the address to connect to."""
+    _, host, port = validate_http_url_syntax(url, allow_localhost_ports=allow_localhost_ports)
+    if (host, port) in (allow_localhost_ports or set()):
+        return host
+    return (await resolve_and_validate_host(host, port)).ips[0]
+
+
+def _apprise_lines(lines: list[str]) -> list[tuple[int, str]]:
+    """Return (line number, URL); several URLs on one line are separate entries, as Apprise would split them."""
+    return [
+        (number, url)
+        for number, line in enumerate(lines, 1)
+        if line.strip() and not line.strip().startswith("#")
+        for url in re.split(r"[\s,;]+(?=[a-z0-9]+://)", line.strip(), flags=re.I)
+    ]
+
+
+def _apprise_error(number: int, url: str, exc: Exception) -> str:
+    scheme = url.split("://", 1)[0].lower()
+    label = f" {scheme}" if scheme in ALLOWED_APPRISE_SCHEMES else ""
+    return f"第 {number} 行{label}: {redact_secrets(str(exc) or type(exc).__name__)[:140]}"
+
+
+def _load_apprise(url: str) -> Any:
+    """Load one URL into an Apprise object that never follows redirects."""
+    import apprise
+
+    # Apprise sends with its own HTTP client; a redirect would bypass the host checks.
+    asset = apprise.AppriseAsset()
+    if not hasattr(asset, "http_redirects"):
+        raise DeliveryError("Installed Apprise cannot disable HTTP redirects; upgrade apprise")
+    asset.http_redirects = False
+    apobj = apprise.Apprise(asset=asset)
+    if not apobj.add([url]):  # a list item is one URL; a bare string would be split into several
+        raise ValueError("Apprise 地址无法识别，请检查协议名与参数格式")
+    apobj[0].redirects = False  # regardless of how the URL spelled a redirect= option
+    return apobj
+
+
+def _parse_apprise_url(url: str) -> tuple[Any, str]:
+    """Check an Apprise URL offline; return (Apprise object or None, http(s) URL of the server to validate or "")."""
+    if "://" not in url:
+        raise ValueError("Apprise 通道行必须为合法 scheme://... 格式")
+    scheme = url.split("://", 1)[0].lower()
+    if scheme not in ALLOWED_APPRISE_SCHEMES:
+        raise ValueError(f"不支持或禁止的 Apprise 协议: {scheme}")
+    apobj, server = None, ""
+    if _apprise_http_kind(url):
+        server = _apprise_http_requests(url, "", "")[0][0]
+    else:
+        # Ask the loaded service rather than the URL text, which Apprise may parse differently.
+        apobj = _load_apprise(url)
+        service = apobj[0]
+        if getattr(service, "template", None):  # Apprise would fetch that URL or read that file
+            raise ValueError("Apprise 地址禁止使用 template 参数")
+        if scheme == "bark":
+            if not service.targets:
+                raise ValueError("Apprise bark 地址缺少设备 Key")
+            server = service.notify_url
+        elif hasattr(service, "smtp_host"):
+            host = f"[{service.smtp_host}]" if ":" in service.smtp_host else service.smtp_host
+            server = f"http://{host}:{service.port}"  # same host rules as HTTP
+    return apobj, server
+
+
+async def _check_apprise_url(url: str, allow_localhost_ports: set[tuple[str, int]] | None) -> Any:
+    apobj, server = await asyncio.to_thread(_parse_apprise_url, url)
+    address = await _check_host(server, allow_localhost_ports) if server else ""
+    # Verified TLS proves the server's name before any login; otherwise connect to the checked address.
+    if apobj and hasattr(apobj[0], "smtp_host") and (
+        apobj[0].secure_mode == "insecure" or not apobj[0].verify_certificate
+    ):
+        apobj[0].smtp_host = address
+    return apobj
+
+
+async def validate_apprise_urls_async(
+    urls: list[str], *, allow_localhost_ports: set[tuple[str, int]] | None = None
+) -> list[str]:
+    """Return the URLs of a config to save, or raise for the first line that could not be delivered to."""
     cleaned: list[str] = []
-    for raw_ln in urls:
-        ln = raw_ln.strip()
-        if not ln or ln.startswith("#"):
-            continue
-        if "://" not in ln:
-            raise ValueError("Apprise 通道行必须为合法 scheme://... 格式")
-        scheme = ln.split("://", 1)[0].lower()
-        if scheme not in ALLOWED_APPRISE_SCHEMES:
-            raise ValueError(f"不支持或禁止的 Apprise 协议: {scheme}")
-        if scheme in _APPRISE_HTTP_EQUIV_SCHEMES:
-            http_equiv = ("https://" if scheme.endswith("s") else "http://") + ln.split("://", 1)[1]
-            _, host, port = validate_http_url_syntax(http_equiv, allow_localhost_ports=None)
-            await resolve_and_validate_host(host, port, allow_localhost_ports=None)
-        cleaned.append(ln)
+    for number, url in _apprise_lines(urls):
+        try:
+            await _check_apprise_url(url, allow_localhost_ports)
+        except (ValueError, SecurityError) as exc:
+            error = UnsafeURLError if isinstance(exc, SecurityError) else ValueError
+            raise error(_apprise_error(number, url, exc)) from exc
+        cleaned.append(url)
     return cleaned
 
 
-def _send_apprise_sync(urls: list[str], payload: dict[str, Any]) -> None:
-    if not urls:
-        raise DeliveryError("No Apprise URLs configured")
-    import apprise
-
-    apobj = apprise.Apprise()
-    for u in urls:
-        apobj.add(u)
-    ok = apobj.notify(
-        title=str(payload.get("title") or "ARGUS Intelligence")[:180],
-        body=str(payload.get("body") or "")[:3800],
-    )
-    if not ok:
-        raise DeliveryError("Apprise notify returned False")
-
-
-async def send_apprise_message_async(policy: DeliveryPolicy, payload: dict[str, Any]) -> None:
-    raw = read_secret_file(policy.apprise_urls_file, require_strict_mode=True)
-    raw_lines = [ln.strip() for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    if not raw_lines:
-        raise DeliveryError("No Apprise URLs configured")
+async def _send_apprise_url(
+    url: str,
+    title: str,
+    body: str,
+    timeout: float,
+    allow_localhost_ports: set[tuple[str, int]] | None,
+    done: list[str],
+) -> None:
+    """Send to one URL unless `done` lists it as delivered; add it there on success."""
+    key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:8]
+    if key in done:
+        return
     try:
-        validated = await validate_apprise_urls_async(raw_lines)
+        apobj = await _check_apprise_url(url, allow_localhost_ports)
     except (ValueError, SecurityError) as exc:
-        raise DeliveryError(f"Apprise URL rejected at send time: {redact_secrets(str(exc))[:140]}") from exc
-    await asyncio.to_thread(_send_apprise_sync, validated, payload)
+        raise DeliveryError(f"Apprise URL rejected at send time: {exc}") from exc
+    if apobj:
+        if not await asyncio.to_thread(apobj.notify, title=title, body=body):
+            # Apprise does not tell which recipient failed; a repeat for some is better than a lost alert.
+            raise DeliveryError("Apprise notify returned False")
+        done.append(key)
+        return
+    failed = ""
+    async with create_safe_async_client(timeout=timeout, allow_localhost_ports=allow_localhost_ports) as cli:
+        for index, (target, headers, payload) in enumerate(_apprise_http_requests(url, title, body)):
+            if f"{key}.{index}" in done:
+                continue
+            resp = await safe_async_request(
+                cli, "POST", target, headers=headers, json=payload, max_redirects=0, allow_localhost_ports=allow_localhost_ports
+            )
+            if resp.status_code >= 300:
+                failed = f"HTTP {resp.status_code}"
+            else:
+                done.append(f"{key}.{index}")
+    if failed:
+        raise DeliveryError(failed)
+
+
+async def send_apprise_message_async(
+    policy: DeliveryPolicy,
+    payload: dict[str, Any],
+    *,
+    allow_localhost_ports: set[tuple[str, int]] | None = None,
+) -> None:
+    """Send to every configured URL independently; finished ones are recorded in payload["apprise_done"]."""
+    lines = _apprise_lines(read_secret_file(policy.apprise_urls_file, require_strict_mode=True).splitlines())
+    if not lines:
+        raise DeliveryError("No Apprise URLs configured")
+    title = str(payload.get("title") or "ARGUS Intelligence")[:180]
+    body = str(payload.get("body") or "")[:3800]
+    done = payload.setdefault("apprise_done", [])
+    results = await asyncio.gather(
+        *(_send_apprise_url(url, title, body, policy.timeout_seconds, allow_localhost_ports, done) for _, url in lines),
+        return_exceptions=True,
+    )
+    failures = [_apprise_error(n, url, exc) for (n, url), exc in zip(lines, results) if isinstance(exc, Exception)]
+    if failures:
+        raise DeliveryError("; ".join(failures)[:480])
+
+
+NTFY_HIDDEN_MARK = "/***"
+
+
+def ntfy_display_url(base_url: str | None) -> str:
+    """Secret-redacted ntfy address as shown in the settings UI.
+
+    Anything beyond scheme://host[:port] is replaced by a visible mark, so submitting the
+    address without the mark is a real change and not mistaken for "unchanged".
+    """
+    base = (base_url or "").strip()
+    if not base:
+        return ""
+    try:
+        parsed = urlsplit(base)
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+    hidden = parsed.path.strip("/") or parsed.query or parsed.fragment or "@" in parsed.netloc
+    host = f"[{host}]" if ":" in host else host
+    return (
+        f"{(parsed.scheme or 'http').lower()}://{host}{f':{port}' if port else ''}"
+        f"{NTFY_HIDDEN_MARK if hidden else ''}"
+    )
 
 
 def channel_status_summary(policy: DeliveryPolicy) -> dict[str, Any]:
@@ -352,13 +544,19 @@ def channel_status_summary(policy: DeliveryPolicy) -> dict[str, Any]:
     ntfy_base = (policy.ntfy_base_url or "").strip()
     ntfy_parsed = urlsplit(ntfy_base) if ntfy_base else None
     ntfy_host = (ntfy_parsed.hostname or "").lower() if ntfy_parsed else ""
-    ntfy_port = ntfy_parsed.port if ntfy_parsed else None
-    ntfy_scheme = (ntfy_parsed.scheme or "http").lower() if ntfy_parsed else ""
-    ntfy_safe_display = f"{ntfy_scheme}://{ntfy_host}{f':{ntfy_port}' if ntfy_port else ''}" if ntfy_host else ""
+    ntfy_safe_display = ntfy_display_url(ntfy_base)
     ntfy_is_local = ntfy_host in {"127.0.0.1", "localhost", "::1", "ntfy"}
     apprise_raw = read_secret_file(policy.apprise_urls_file, require_strict_mode=True)
-    apprise_lines = [ln.strip() for ln in apprise_raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    apprise_schemes = sorted({ln.split("://", 1)[0].lower() for ln in apprise_lines if "://" in ln})
+    apprise_lines = _apprise_lines(apprise_raw.splitlines())
+    apprise_schemes = sorted({url.split("://", 1)[0].lower() for _, url in apprise_lines if "://" in url})
+    apprise_errors: list[str] = []
+    for number, url in apprise_lines:
+        try:
+            _, server = _parse_apprise_url(url)
+            if server:
+                validate_http_url_syntax(server)  # no DNS lookup for a status request
+        except Exception as exc:
+            apprise_errors.append(_apprise_error(number, url, exc))
     webhook_raw = resolve_webhook_url(policy)
     webhook_host = (urlsplit(webhook_raw).hostname or "") if webhook_raw else ""
     return {
@@ -370,6 +568,7 @@ def channel_status_summary(policy: DeliveryPolicy) -> dict[str, Any]:
             "mobile_reachable_hint": "仅监听本机 127.0.0.1，需配置 Telegram/飞书/Apprise 或经 Tailscale/鉴权反代方可手机接收"
             if ntfy_is_local
             else "已指向非本机地址",
+            "auth_hint": ntfy_auth_hint(policy) if ntfy_base else "",
         },
         "webhook": {
             "enabled": bool(webhook_raw),
@@ -379,6 +578,7 @@ def channel_status_summary(policy: DeliveryPolicy) -> dict[str, Any]:
             "enabled": bool(apprise_lines),
             "count": len(apprise_lines),
             "schemes": apprise_schemes,
+            "errors": apprise_errors,
         },
         "obsidian": {
             "enabled": bool(policy.obsidian_dir),
@@ -430,7 +630,7 @@ async def send_test_notification_async(
             elif ch == "webhook":
                 await send_webhook_message_async(policy, payload, allow_localhost_ports=allow_localhost_webhook_ports)
             elif ch == "apprise":
-                await send_apprise_message_async(policy, payload)
+                await send_apprise_message_async(policy, payload, allow_localhost_ports=allow_localhost_webhook_ports)
             results.append({
                 "channel": ch,
                 "ok": True,
@@ -503,7 +703,10 @@ class OutboxDispatcher:
 
         is_baseline = item.source_type == "webpage_watch" and (item.metadata or {}).get("change_type") != "diff"
         is_hunter_cand = item.source_type in {"hunter_github", "hunter_web"}
-        allow_urgent_push = (item.priority_tier == "P0" and not is_baseline and not is_hunter_cand) or force_push
+        is_gh_commit = item.source_type == "horizon_github_commit"
+        allow_urgent_push = (
+            item.priority_tier == "P0" and not is_baseline and not is_hunter_cand and not is_gh_commit
+        ) or force_push
 
         if allow_urgent_push:
             eff_lang = normalize_language(self.policy.language)
@@ -700,7 +903,9 @@ class OutboxDispatcher:
                         self.policy, payload, allow_localhost_ports=self.allow_localhost_webhook_ports
                     )
                 elif channel == "apprise":
-                    await send_apprise_message_async(self.policy, payload)
+                    await send_apprise_message_async(
+                        self.policy, payload, allow_localhost_ports=self.allow_localhost_webhook_ports
+                    )
                 else:
                     raise DeliveryError(f"Unsupported delivery channel: {channel}")
                 if self.store.mark_outbox_sent(obx_id, lease_owner=self.worker_id, item_id=item_id, channel=channel):
@@ -708,7 +913,12 @@ class OutboxDispatcher:
             except Exception as exc:
                 msg = redact_secrets(str(exc))
                 st = self.store.mark_outbox_failed(
-                    obx_id, lease_owner=self.worker_id, error=msg, base_backoff_seconds=self.policy.base_backoff_seconds
+                    obx_id,
+                    lease_owner=self.worker_id,
+                    error=msg,
+                    base_backoff_seconds=self.policy.base_backoff_seconds,
+                    payload=payload,
+                    partly_delivered=bool(payload.get("apprise_done")),
                 )
                 if st == "dead_letter":
                     stats.dead_lettered += 1

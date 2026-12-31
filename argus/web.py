@@ -19,7 +19,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -35,8 +37,23 @@ from .analytics import (
     serialize_item_summary,
 )
 from .config import Settings
+from .doc_profile import (
+    DocumentExtractionError,
+    MAX_PERSONAL_DOC_BYTES,
+    extract_work_context_from_document,
+)
 from .i18n import detect_request_language, normalize_language
-from .intelligence import explain_score_breakdown
+from .intelligence import (
+    _extract_repo_slug,
+    _is_commit_default_branch,
+    compute_synthesis_cache_key,
+    explain_score_breakdown,
+    find_releases_after_commit,
+    find_tracked_commits_for_release,
+    synthesize_brief_fallback_from_sections,
+    synthesize_overall_judgment_and_trends,
+)
+from .models import LensCriteria, ProfileTopic, SavedLens, UserWorkContext, utc_now
 from .models import LensCriteria, ProfileTopic, UserProfile
 from .pipeline import Pipeline
 from .security import harden_process, redact_secrets
@@ -55,9 +72,10 @@ from .voice import (
 logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-ASSET_VERSION = "20261229-39"
+ASSET_VERSION = "20261230-49"
 
 PWA_MANIFEST = {
+    "id": "/",
     "name": "ARGUS 全球个人情报指挥台",
     "short_name": "ARGUS",
     "start_url": "/",
@@ -67,6 +85,8 @@ PWA_MANIFEST = {
     "description": "个人全球开源与 AI 情报态势指挥台、可追溯证据审查、历史记忆与推送工作台",
     "icons": [
         {"src": "/static/favicon.svg", "sizes": "any", "type": "image/svg+xml"},
+        {"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
+        {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"},
     ],
 }
 
@@ -124,6 +144,7 @@ CSP_POLICY = (
 )
 
 MOBILE_PWA_MANIFEST = {
+    "id": "/mobile",
     "name": "ARGUS 贾维斯语音伴侣",
     "short_name": "ARGUS 语音",
     "start_url": "/mobile",
@@ -133,6 +154,8 @@ MOBILE_PWA_MANIFEST = {
     "description": "ARGUS 手机端实时中文语音播报伴侣",
     "icons": [
         {"src": "/static/favicon.svg", "sizes": "any", "type": "image/svg+xml"},
+        {"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
+        {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"},
     ],
 }
 
@@ -185,6 +208,24 @@ class MutedKeywordsRequest(BaseModel):
     muted_sources: list[str] | None = Field(default=None, max_length=80)
 
 
+class WorkContextRequest(BaseModel):
+    role_title: str = Field(default="", max_length=120)
+    current_projects: str = Field(default="", max_length=1200)
+    specific_focus: str = Field(default="", max_length=1600)
+    current_goals: str = Field(default="", max_length=1200)
+    focus_entities: list[str] | str = Field(default_factory=list)
+    constraints_or_risks: str = Field(default="", max_length=800)
+    source_doc_name: str = Field(default="", max_length=120)
+
+
+class SynthesisRefreshRequest(BaseModel):
+    scope: str = Field(default="signal", max_length=32)
+    hours_ago: int | None = Field(default=24, ge=1, le=720)
+    unread_only: bool = False
+    use_llm: bool = True
+    lang: str | None = Field(default=None, max_length=16)
+
+
 class MuteSourceRequest(BaseModel):
     source: str = Field(..., min_length=1, max_length=160)
     mute: bool = True
@@ -233,6 +274,7 @@ class DeliverySettingsRequest(BaseModel):
     hunter_daily_hour: int | None = Field(default=None, ge=0, le=23)
     backup_daily_hour: int | None = Field(default=None, ge=0, le=23)
     apprise_urls_text: str | None = None
+    ntfy_auth: str | None = None
     reddit_client_id: str | None = None
     reddit_client_secret: str | None = None
     voice_enabled: bool | None = None
@@ -356,11 +398,13 @@ def _operator_cookie_signature(expected_token: str) -> str:
 def _is_operator_login_public_path(method: str, path: str) -> bool:
     if method == "GET" and path in {
         "/",
+        "/robots.txt",
         "/favicon.ico",
         "/healthz",
         "/static/login.js",
         "/static/styles.css",
         "/static/favicon.svg",
+        "/static/apple-touch-icon.png",
     }:
         return True
     if method == "GET" and path.startswith("/static/fonts/"):
@@ -371,12 +415,13 @@ def _is_operator_login_public_path(method: str, path: str) -> bool:
 
 
 def _is_mobile_public_path(method: str, path: str) -> bool:
-    if method == "GET" and path in {"/mobile", "/manifest-mobile.json", "/favicon.ico", "/healthz"}:
+    if method == "GET" and path in {"/mobile", "/robots.txt", "/manifest-mobile.json", "/favicon.ico", "/healthz"}:
         return True
     if method == "GET" and (
         path.startswith("/static/mobile.")
         or path == "/static/i18n.js"
         or path == "/static/favicon.svg"
+        or path == "/static/apple-touch-icon.png"
         or path.startswith("/static/fonts/")
     ):
         return True
@@ -585,6 +630,12 @@ def create_app(
 
     app = FastAPI(title="ARGUS Personal Global Intelligence", version="2.0.0", lifespan=lifespan)
 
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        # The default response repeats the rejected input, which may be a token.
+        errors = [{k: v for k, v in e.items() if k not in {"input", "ctx"}} for e in exc.errors()]
+        return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
+
     # Cache host Tailscale owner login with lazy refresh; fail-closed if allowlist cannot be verified
     _ts_owner_state: dict[str, Any] = {
         "owner": str(detect_host_endpoints().get("tailscale_owner_login") or "").strip().lower(),
@@ -593,6 +644,7 @@ def create_app(
     _pair_fail_buckets: dict[str, deque[float]] = {}
     _speak_rate_buckets: dict[str, deque[float]] = {}
     _latest_rate_buckets: dict[str, deque[float]] = {}
+    _doc_parse_rate_buckets: dict[str, deque[float]] = {}
     _latest_voice_lock = asyncio.Lock()
     _today_brief_lock = asyncio.Lock()
     _rate_lock = threading.Lock()
@@ -645,8 +697,22 @@ def create_app(
                 dq.append(now_m)
             return True
 
+    def _apply_private_security_headers(response: Response, path: str) -> Response:
+        response.headers["Content-Security-Policy"] = CSP_POLICY
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+        if path.startswith("/api/") or path == "/mobile":
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.middleware("http")
     async def security_and_csrf_middleware(request: Request, call_next) -> Response:
+        resp = await _security_and_csrf_dispatch(request, call_next)
+        return _apply_private_security_headers(resp, request.url.path)
+
+    async def _security_and_csrf_dispatch(request: Request, call_next) -> Response:
         is_lan_mobile_listener = bool(request.scope.get("argus_lan_mobile_only", False))
         client_host = (request.client.host if request.client else "") or ""
         is_loopback_socket = (not is_lan_mobile_listener) and client_host in {"127.0.0.1", "::1", "testclient"}
@@ -756,14 +822,7 @@ def create_app(
                     status_code=403,
                 )
 
-        response = await call_next(request)
-        response.headers["Content-Security-Policy"] = CSP_POLICY
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["X-Frame-Options"] = "DENY"
-        if request.url.path.startswith("/api/") or request.url.path == "/mobile":
-            response.headers["Cache-Control"] = "no-store"
-        return response
+        return await call_next(request)
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -814,6 +873,10 @@ def create_app(
         resp = JSONResponse({"authenticated": False})
         resp.delete_cookie(_OPERATOR_COOKIE_NAME, path="/")
         return resp
+
+    @app.get("/robots.txt", response_class=PlainTextResponse)
+    def private_robots_txt() -> PlainTextResponse:
+        return PlainTextResponse("User-agent: *\nDisallow: /\n", media_type="text/plain; charset=utf-8")
 
     @app.get("/favicon.ico")
     def favicon() -> Response:
@@ -868,6 +931,7 @@ def create_app(
 
     @app.get("/api/analytics/overview")
     def analytics_overview(
+        request: Request,
         scope: str = Query("signal"),
         since_iso: str | None = None,
         until_iso: str | None = None,
@@ -885,6 +949,7 @@ def create_app(
         tiers: str | None = None,
         topics: str | None = None,
         sources: str | None = None,
+        lang: str | None = Query(None),
     ) -> dict[str, Any]:
         prof = pipeline.reload_profile()
         lens_crit = _build_criteria_from_query(
@@ -917,7 +982,84 @@ def create_app(
             hours_ago=hours_ago,
             focus_item_id=focus_item_id,
             lens_criteria=lens_crit,
+            lang=_req_lang(lang, request),
+            llm_enabled=bool(pipeline.llm.enabled),
+            use_cached_synthesis=True,
         )
+
+    @app.post("/api/synthesis/refresh")
+    async def refresh_overall_synthesis(req: SynthesisRefreshRequest, request: Request) -> dict[str, Any]:
+        from datetime import datetime, timedelta, timezone
+
+        eff_lang = _req_lang(req.lang, request)
+        prof = pipeline.reload_profile()
+        effective_since = (
+            (datetime.now(timezone.utc) - timedelta(hours=int(req.hours_ago))).replace(microsecond=0).isoformat()
+            if req.hours_ago
+            else None
+        )
+        all_items = pipeline.store.all_items()
+        delivery_map = pipeline.store.item_delivery_map()
+        read_ids = pipeline.store.read_item_ids()
+        muted_sources_l = {s.strip().lower() for s in (prof.muted_sources or []) if s.strip()}
+        muted_kw_l = [k.strip().lower() for k in (prof.muted_keywords or []) if k.strip()]
+        scoped_pairs: list[tuple[Any, dict[str, Any]]] = []
+        for it in all_items:
+            d = classify_item_dimensions(it, delivery_map.get(it.item_id, []))
+            if not _matches_filters(
+                it,
+                d,
+                scope=req.scope,
+                since_iso=effective_since,
+                unread_only=req.unread_only,
+                read_ids=read_ids,
+            ):
+                continue
+            if req.scope != "all":
+                if (it.source or "").strip().lower() in muted_sources_l:
+                    continue
+                if muted_kw_l:
+                    an = it.analysis if isinstance(it.analysis, dict) else {}
+                    blob_l = f"{it.title} {an.get('chinese_title', '')} {an.get('summary_zh', '')}".lower()
+                    if any(mk in blob_l for mk in muted_kw_l):
+                        continue
+            scoped_pairs.append((it, d))
+        tier_rank = {"P0": 0, "P1": 1, "P2": 2}
+        scoped_pairs.sort(
+            key=lambda x: (
+                tier_rank.get(x[1]["priority_tier"], 3),
+                0 if x[1]["analysis_mode"] == "llm" else 1,
+                -float(x[0].score or 0.0),
+                x[0].collected_at,
+            )
+        )
+        scoped = [it for it, _ in scoped_pairs[:40]]
+        win_lbl = (
+            (f"Last {req.hours_ago}h" if eff_lang == "en" else f"近 {req.hours_ago} 小时")
+            if req.hours_ago
+            else ("current window" if eff_lang == "en" else "当前视图窗口")
+        )
+        syn = await asyncio.to_thread(
+            synthesize_overall_judgment_and_trends,
+            scoped,
+            prof,
+            llm=pipeline.llm,
+            use_llm=bool(req.use_llm and pipeline.llm.enabled),
+            lang=eff_lang,
+            window_label=win_lbl,
+            max_trends=4,
+            include_work_context=True,
+        )
+        if syn.get("synthesis_mode") == "llm" and scoped:
+            cache_key = compute_synthesis_cache_key(
+                prof,
+                scoped,
+                lang=eff_lang,
+                scope=req.scope,
+                hours_ago=req.hours_ago,
+            )
+            pipeline.store.save_cached_synthesis(cache_key, syn)
+        return {"overall_synthesis": syn}
 
     @app.get("/api/analytics/holo")
     def analytics_holo(
@@ -1161,6 +1303,45 @@ def create_app(
         payload["delivery_records"] = deliv_recs
         payload["feedback"] = pipeline.store.item_feedback(item.item_id)
         payload["score_breakdown"] = explain_score_breakdown(item, pipeline.reload_profile(), pipeline.store)
+        if item.source_type == "horizon_github_commit":
+            repo_slug = _extract_repo_slug(item)
+            recent_pool = pipeline.store.recent_items(limit=400)
+            later_rels = find_releases_after_commit(item, recent_pool, max_releases=3)
+            has_release_sub = False
+            if repo_slug:
+                for s in pipeline.active_sources():
+                    if not s.enabled:
+                        continue
+                    sk, _, _, _ = pipeline._resolve_repo_stream(s.kind, s.repo, s.url, s.branch)
+                    if sk == ("horizon_github_release", repo_slug, ""):
+                        has_release_sub = True
+                        break
+            confirmed_stable = any(r.get("matched_in_notes") and not r.get("is_prerelease") for r in later_rels)
+            confirmed_pre = any(r.get("matched_in_notes") and r.get("is_prerelease") for r in later_rels)
+            has_newer = bool(later_rels)
+            if confirmed_stable:
+                rel_state = "confirmed_stable"
+            elif confirmed_pre:
+                rel_state = "confirmed_prerelease"
+            elif has_newer:
+                rel_state = "newer_release_unconfirmed"
+            else:
+                rel_state = "unreleased"
+            payload["github_release_status"] = {
+                "repo": repo_slug,
+                "branch": str((item.metadata or {}).get("branch") or ""),
+                "is_default_branch": _is_commit_default_branch(item),
+                "short_sha": str((item.metadata or {}).get("short_sha") or ""),
+                "release_state": rel_state,
+                "has_newer_release": has_newer,
+                "fix_confirmed_in_release": confirmed_stable,
+                "fix_confirmed_in_prerelease": confirmed_pre,
+                "releases_subscribed": has_release_sub,
+                "later_releases": later_rels,
+            }
+        elif item.source_type == "horizon_github_release" and not payload.get("tracked_commits"):
+            recent_pool = pipeline.store.recent_items(limit=400)
+            payload["tracked_commits"] = find_tracked_commits_for_release(item, recent_pool, max_commits=8)
         siblings = pipeline.store.list_cluster_siblings(item.cluster_id, exclude_item_id=item.item_id, limit=6)
         payload["cluster_siblings"] = [
             serialize_item_summary(
@@ -1219,7 +1400,73 @@ def create_app(
 
     @app.get("/api/profile")
     def get_profile() -> dict[str, Any]:
-        return pipeline.reload_profile().model_dump(mode="json")
+        prof = pipeline.reload_profile()
+        out = prof.model_dump(mode="json")
+        out["work_context"]["is_filled"] = prof.work_context.is_filled
+        return out
+
+    @app.put("/api/profile/context")
+    def update_profile_work_context(req: WorkContextRequest) -> dict[str, Any]:
+        prof = pipeline.reload_profile()
+        wc = UserWorkContext(
+            role_title=req.role_title.strip(),
+            current_projects=req.current_projects.strip(),
+            specific_focus=req.specific_focus.strip(),
+            current_goals=req.current_goals.strip(),
+            focus_entities=req.focus_entities,  # type: ignore[arg-type]
+            constraints_or_risks=req.constraints_or_risks.strip(),
+            source_doc_name=req.source_doc_name.strip()[:120],
+            updated_at=utc_now(),
+        )
+        updated = prof.model_copy(update={"work_context": wc})
+        pipeline.save_profile(updated)
+        pipeline.store.clear_synthesis_cache()
+        out = updated.model_dump(mode="json")
+        out["work_context"]["is_filled"] = wc.is_filled
+        return out
+
+    @app.post("/api/profile/parse-document")
+    async def parse_profile_document(
+        request: Request,
+        file: UploadFile = File(...),
+        lang: str | None = Form(default=None),
+        use_llm: bool = Form(default=True),
+    ) -> dict[str, Any]:
+        client_key = (request.client.host if request.client else "local") or "local"
+        if not _check_rate_limit(_doc_parse_rate_buckets, client_key, limit=12, window_sec=60.0):
+            raise HTTPException(status_code=429, detail="文档解析请求过于频繁，请稍后再试。")
+
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            while True:
+                chunk = await file.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_PERSONAL_DOC_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"文件体积超过上限（最大支持 {MAX_PERSONAL_DOC_BYTES // (1024 * 1024)} MB）。",
+                    )
+                chunks.append(chunk)
+        finally:
+            await file.close()
+
+        raw_bytes = b"".join(chunks)
+        eff_lang = _req_lang(lang, request)
+        try:
+            parsed = await asyncio.to_thread(
+                extract_work_context_from_document,
+                raw_bytes,
+                file.filename or "personal-focus.txt",
+                llm=pipeline.llm,
+                use_llm=bool(use_llm and pipeline.llm.enabled),
+                lang=eff_lang,
+            )
+        except DocumentExtractionError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return parsed
 
     @app.post("/api/profile/topics")
     def upsert_topic(req: TopicUpsertRequest) -> dict[str, Any]:
@@ -1347,6 +1594,7 @@ def create_app(
                     "kind": s.kind,
                     "url": s.url,
                     "repo": s.repo,
+                    "branch": s.branch,
                     "channel": s.channel,
                     "subreddit": s.subreddit,
                     "enabled": s.enabled,
@@ -1389,6 +1637,19 @@ def create_app(
         hist = [{"role": h.role, "content": h.content} for h in req.history]
         return pipeline.ask(req.question, history=hist, lang=_req_lang(req.lang, request))
 
+    def _ensure_brief_synthesis(brief: dict[str, Any], prof) -> dict[str, Any]:
+        syn = brief.get("overall_synthesis")
+        if isinstance(syn, dict) and str(syn.get("overall_judgment") or "").strip():
+            return brief
+        enriched = dict(brief)
+        enriched["overall_synthesis"] = synthesize_brief_fallback_from_sections(
+            brief,
+            prof,
+            lang=str(brief.get("language") or "zh-CN"),
+            include_work_context=True,
+        )
+        return enriched
+
     @app.get("/api/briefs")
     def list_briefs(
         kind: str | None = None,
@@ -1396,7 +1657,8 @@ def create_app(
         limit: int = Query(20, ge=1, le=60),
     ) -> list[dict[str, Any]]:
         eff_filter = normalize_language(lang) if (lang and lang.strip()) else None
-        return pipeline.store.list_briefings(kind=kind, language=eff_filter, limit=limit)
+        prof = pipeline.reload_profile()
+        return [_ensure_brief_synthesis(b, prof) for b in pipeline.store.list_briefings(kind=kind, language=eff_filter, limit=limit)]
 
     @app.get("/api/briefs/today")
     async def get_or_build_today_brief(request: Request, lang: str | None = Query(None)) -> dict[str, Any]:
@@ -1404,12 +1666,13 @@ def create_app(
         from zoneinfo import ZoneInfo
 
         eff_lang = _req_lang(lang, request)
+        prof = pipeline.reload_profile()
         today_str = datetime.now(ZoneInfo(pipeline.settings.delivery.timezone)).strftime("%Y-%m-%d")
 
         def _find_today() -> dict[str, Any] | None:
             for b in pipeline.store.list_briefings(kind="daily", language=eff_lang, limit=6):
                 if today_str in str(b.get("window_key") or "") or today_str in str(b.get("title") or ""):
-                    return b
+                    return _ensure_brief_synthesis(b, prof)
             return None
 
         found = _find_today()
@@ -1419,7 +1682,8 @@ def create_app(
             found = _find_today()
             if found is not None:
                 return found
-            return await pipeline.generate_and_save_briefing_async(kind="daily", days=1, enqueue_delivery=False, lang=eff_lang)
+            built = await pipeline.generate_and_save_briefing_async(kind="daily", days=1, enqueue_delivery=False, lang=eff_lang)
+            return _ensure_brief_synthesis(built, prof)
 
     @app.post("/api/briefs/generate")
     async def generate_briefing(req: BriefingGenerateRequest, request: Request) -> dict[str, Any]:
@@ -1479,11 +1743,12 @@ def create_app(
 
     @app.post("/api/delivery/settings")
     async def update_delivery_settings(req: DeliverySettingsRequest) -> dict[str, Any]:
-        updates = req.model_dump(exclude={"apprise_urls_text", "reddit_client_id", "reddit_client_secret"}, exclude_none=True)
+        updates = req.model_dump(exclude={"apprise_urls_text", "ntfy_auth", "reddit_client_id", "reddit_client_secret"}, exclude_none=True)
         try:
             return await pipeline.update_delivery_settings_async(
                 policy_updates=updates,
                 apprise_urls_text=req.apprise_urls_text,
+                ntfy_auth=req.ntfy_auth,
                 reddit_client_id=req.reddit_client_id,
                 reddit_client_secret=req.reddit_client_secret,
             )
@@ -1906,5 +2171,19 @@ def create_app(
                 "X-Accel-Buffering": "no",
             },
         )
+
+    from .mt.app import register_mt_routes
+
+    mt_db_url = os.getenv(
+        "ARGUS_MT_DATABASE_URL",
+        f"sqlite:///{(pipeline.settings.db_path.parent / 'argus_mt.sqlite3').as_posix()}",
+    )
+    register_mt_routes(
+        app,
+        database_url=mt_db_url,
+        seed_samples=True,
+        mount_static=True,
+        add_healthz=False,
+    )
 
     return app

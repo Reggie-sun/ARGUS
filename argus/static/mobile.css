@@ -27,6 +27,15 @@ body {
   font-family: 'IBM Plex Sans', 'Noto Sans CJK SC', 'PingFang SC', sans-serif;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+  overscroll-behavior-y: contain;
+}
+
+button,
+a,
+input,
+select {
+  touch-action: manipulation;
 }
 
 .is-hidden {
@@ -198,9 +207,8 @@ body {
 }
 
 .mob-primary-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   width: 100%;
 }
@@ -226,7 +234,7 @@ body {
   color: var(--m-on-accent);
   border-color: var(--m-accent-fill);
   font-weight: 600;
-  flex: 1 1 180px;
+  grid-column: 1 / -1;
 }
 
 .mob-btn-primary.is-active {
@@ -265,7 +273,8 @@ body {
 
 .mob-audio {
   width: 100%;
-  height: 40px;
+  min-height: 44px;
+  height: 44px;
 }
 
 .mob-script-box {
@@ -341,6 +350,20 @@ body {
   font-size: 0.8rem;
   color: var(--m-muted);
   text-align: center;
+}
+
+@media (max-width: 360px) {
+  .mob-shell {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .mob-header {
+    flex-wrap: wrap;
+  }
+  .mob-lens-grid,
+  .mob-primary-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import os
+import re
 import threading
 import time
 from collections import Counter, defaultdict, deque
@@ -27,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .analytics import (
@@ -43,14 +45,31 @@ from .analytics import (
 )
 from .config import Settings, default_profile_topics
 from .i18n import detect_request_language, normalize_language
+from .intelligence import synthesize_public_overall_from_summaries
 from .models import Item, UserProfile
 from .security import harden_process
+from .seo import (
+    CANONICAL_TOPIC_MAP,
+    SITE_VERIFICATION_PROVIDERS,
+    inject_public_index_seo,
+    normalize_public_base_url,
+    normalize_seo_lang,
+    normalize_site_verifications,
+    render_public_brief_page,
+    render_public_item_page,
+    render_public_robots_txt,
+    render_public_rss_feed,
+    render_public_sitemap_xml,
+    render_public_topic_page,
+    resolve_public_origin,
+)
 from .store import Store
 from .web import ASSET_VERSION, CSP_POLICY, SERVICE_WORKER_JS, STATIC_DIR, _build_criteria_from_query
 
 PUBLIC_ALLOWED_ITEM_KINDS = frozenset({"signal", "discovery", "diff"})
 
 PUBLIC_PWA_MANIFEST = {
+    "id": "/",
     "name": "ARGUS 全球 AI 情报态势台",
     "short_name": "ARGUS",
     "start_url": "/",
@@ -60,6 +79,8 @@ PUBLIC_PWA_MANIFEST = {
     "description": "全球开源与 AI 行业情报公开只读态势展示台：4D 全景星盘、可追溯摘要与每日简报",
     "icons": [
         {"src": "/static/favicon.svg", "sizes": "any", "type": "image/svg+xml"},
+        {"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
+        {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"},
     ],
 }
 
@@ -105,11 +126,82 @@ PUBLIC_FORBIDDEN_KEYS = frozenset(
         "watches_baseline",
         "watches_diffs",
         "keywords",
+        "work_context",
+        "role_title",
+        "current_projects",
+        "specific_focus",
+        "source_doc_name",
+        "current_goals",
+        "constraints_or_risks",
+        "focus_entities",
+        "relevance_to_current_work",
+        "has_work_context",
+        "matched_hooks",
+        "profile_bound",
+        "concrete_recommendations",
+        "direct_advice",
     }
 )
 
 _PRIVATE_SANKEY_TOKENS = ("obsidian", "ntfy", "死信", "外部推送", "免打扰", "限流", "归档", "待重试", "已投递")
 _PRIVATE_REASON_TOKENS = ("反馈", "偏好", "feedback", "bias")
+_CANONICAL_PUBLIC_TOPIC_IDS = frozenset(t.id.strip().lower() for t in default_profile_topics())
+_BRIEF_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{4}-W\d{2}|\d{4}-\d{2})\b")
+
+_PUBLIC_BRIEF_SECTION_LABELS: dict[str, tuple[str, str]] = {
+    "p0": ("P0 紧急必看", "P0 Critical Signals"),
+    "p1": ("P1 重点信号", "P1 High-Priority Signals"),
+    "p2": ("P2 常规动态", "P2 Notable Updates"),
+    "competitor": ("竞品与前沿模型动态", "Frontier Labs & Competitors"),
+    "competitors": ("竞品与前沿模型动态", "Frontier Labs & Competitors"),
+    "frontier": ("前沿模型发布", "Frontier Model Releases"),
+    "agent": ("AI Agent 与开源生态", "AI Agents & Open Source"),
+    "oss": ("开源项目与版本发布", "Open-Source Releases"),
+    "pricing": ("价格与服务条款变更", "Pricing & Service Changes"),
+    "policy": ("政策与合规监管", "Policy & Compliance"),
+    "diff": ("网页定价与政策变更", "Webpage Policy & Pricing Diffs"),
+    "discovery": ("新源与前沿发现", "Emerging Discoveries"),
+}
+
+
+def _filter_public_tags(raw_tags: Any, blocked_tags: set[str] | None = None, *, limit: int = 10) -> list[str]:
+    blocked = blocked_tags or set()
+    out: list[str] = []
+    for t in raw_tags or []:
+        s = str(t or "").strip()[:60]
+        if not s:
+            continue
+        if s.lower() in blocked:
+            continue
+        out.append(s)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _safe_public_brief_title(kind: str, window_key: str, created_at: str, language: str) -> str:
+    """Synthesize a clean public briefing title strictly from non-private metadata."""
+    is_en = normalize_language(language) == "en"
+    k = (kind or "daily").strip().lower()
+    m = _BRIEF_DATE_RE.search(window_key or "") or _BRIEF_DATE_RE.search(created_at or "")
+    date_part = m.group(1) if m else ""
+    if k == "weekly":
+        base = "Weekly AI Intelligence Briefing" if is_en else "每周核心情报简报"
+    elif k == "monthly":
+        base = "Monthly AI Intelligence Briefing" if is_en else "月度核心情报简报"
+    else:
+        base = "Daily AI Intelligence Briefing" if is_en else "今日核心情报简报"
+    return f"{date_part} {base}".strip()
+
+
+def _safe_public_section_id_and_title(raw_sec_id: str, language: str, fallback_index: int) -> tuple[str, str]:
+    """Map briefing section IDs to fixed canonical public IDs & labels (never echo arbitrary private section IDs)."""
+    is_en = normalize_language(language) == "en"
+    key = (raw_sec_id or "").strip().lower()
+    pair = _PUBLIC_BRIEF_SECTION_LABELS.get(key)
+    if pair is not None:
+        return key, (pair[1] if is_en else pair[0])
+    return f"section-{fallback_index}", ("Featured Public Signals" if is_en else "公开情报精选")
 
 
 def assert_no_forbidden_keys(payload: Any, path: str = "$") -> Any:
@@ -150,8 +242,68 @@ def _sanitize_match_reasons(reasons: Any) -> list[dict[str, str] | str]:
     return out
 
 
-def sanitize_public_item_summary(raw: dict[str, Any]) -> dict[str, Any]:
+_INTERNAL_FALLBACK_JUDGMENT_MARKERS = (
+    "当前为确定性降级摘要",
+    "已达今日 LLM 调用上限",
+    "已自动降级本机免费摘要",
+    "Deterministic fallback summary (",
+    "Daily LLM call cap (",
+)
+_INTERNAL_CONSOLE_ACTION_MARKERS = (
+    "在面板中标记收藏或忽略",
+    "save or dismiss in the console",
+)
+
+
+def _sanitize_public_model_judgment(
+    raw_judgment: Any,
+    *,
+    analysis_mode: str,
+    output_language: str,
+    max_len: int = 600,
+) -> str:
+    text = str(raw_judgment or "")[:max_len]
+    mode = str(analysis_mode or "").strip().lower()
+    has_internal = any(m in text for m in _INTERNAL_FALLBACK_JUDGMENT_MARKERS)
+    if mode == "fallback" or has_internal:
+        is_en = str(output_language or "").lower().startswith("en")
+        replacement = (
+            "Original source captured; open the link to verify primary details."
+            if is_en
+            else "已收录原始信源内容，建议点击原文链接查阅一手细节。"
+        )
+        return replacement[:max_len]
+    return text
+
+
+def _sanitize_public_action_items(
+    raw_actions: Any,
+    *,
+    analysis_mode: str,
+    output_language: str,
+    had_internal_judgment: bool = False,
+    limit: int = 6,
+    max_len: int = 240,
+) -> list[str]:
+    cleaned_in = [str(x)[:max_len] for x in (raw_actions or [])[:limit] if str(x).strip()]
+    filtered = [
+        act for act in cleaned_in if not any(m in act for m in _INTERNAL_CONSOLE_ACTION_MARKERS)
+    ]
+    mode = str(analysis_mode or "").strip().lower()
+    if not filtered and (mode == "fallback" or had_internal_judgment or cleaned_in):
+        is_en = str(output_language or "").lower().startswith("en")
+        filtered = [
+            "Open the original link to verify primary details."
+            if is_en
+            else "查看原文链接以核实一手细节。"
+        ]
+    return filtered[:limit]
+
+
+def sanitize_public_item_summary(raw: dict[str, Any], *, blocked_tags: set[str] | None = None) -> dict[str, Any]:
     """Explicit allowlist DTO for public item cards, lists, timeline events, and cluster siblings."""
+    out_lang = str(raw.get("output_language") or "zh-CN")
+    mode = str(raw.get("analysis_mode") or "fallback")
     out: dict[str, Any] = {
         "item_id": str(raw.get("item_id") or ""),
         "title": str(raw.get("title") or ""),
@@ -160,9 +312,16 @@ def sanitize_public_item_summary(raw: dict[str, Any]) -> dict[str, Any]:
         "why_it_matters": str(raw.get("why_it_matters") or "")[:400],
         "summary_zh": str(raw.get("summary_zh") or "")[:600],
         "summary_en": str(raw.get("summary_en") or "")[:600],
-        "output_language": str(raw.get("output_language") or "zh-CN"),
+        "output_language": out_lang,
         "source": str(raw.get("source") or ""),
         "source_type": str(raw.get("source_type") or ""),
+        "github_stream": str(raw.get("github_stream") or "")[:16],
+        "github_repo": str(raw.get("github_repo") or "")[:160],
+        "github_branch": str(raw.get("github_branch") or "")[:120],
+        "github_ref": str(raw.get("github_ref") or "")[:80],
+        "release_available": bool(raw.get("release_available", False)),
+        "upgrade_ready": bool(raw.get("upgrade_ready", False)) and not bool(raw.get("is_prerelease", False)),
+        "is_prerelease": bool(raw.get("is_prerelease", False)),
         "url": _safe_url(raw.get("url")),
         "published_at": str(raw.get("published_at") or ""),
         "collected_at": str(raw.get("collected_at") or ""),
@@ -173,9 +332,9 @@ def sanitize_public_item_summary(raw: dict[str, Any]) -> dict[str, Any]:
         "cluster_sources": [str(s) for s in (raw.get("cluster_sources") or [])[:4] if str(s).strip()],
         "cluster_updated_at": str(raw.get("cluster_updated_at") or raw.get("published_at") or raw.get("collected_at") or ""),
         "match_reasons": _sanitize_match_reasons(raw.get("match_reasons")),
-        "tags": [str(t) for t in (raw.get("tags") or [])[:10] if str(t).strip()],
+        "tags": _filter_public_tags(raw.get("tags"), blocked_tags, limit=10),
         "item_kind": str(raw.get("item_kind") or "signal"),
-        "analysis_mode": str(raw.get("analysis_mode") or "fallback"),
+        "analysis_mode": mode,
         "evidence_status": str(raw.get("evidence_status") or "primary_only"),
         "credibility": (
             round(float(raw["credibility"]), 3)
@@ -183,7 +342,13 @@ def sanitize_public_item_summary(raw: dict[str, Any]) -> dict[str, Any]:
             else None
         ),
         "timeliness": str(raw.get("timeliness") or ""),
-        "action_items": [str(a)[:240] for a in (raw.get("action_items") or [])[:4] if str(a).strip()],
+        "action_items": _sanitize_public_action_items(
+            raw.get("action_items"),
+            analysis_mode=mode,
+            output_language=out_lang,
+            limit=4,
+            max_len=240,
+        ),
         "fact_count": max(0, int(raw.get("fact_count") or 0)),
         "rumor_count": max(0, int(raw.get("rumor_count") or 0)),
         "has_comments": bool(raw.get("has_comments", False)),
@@ -206,19 +371,39 @@ def _sanitize_public_analysis(analysis: Any) -> dict[str, Any]:
             facts_out.append({"statement": stmt, "source_ids": sids, "quote_or_detail": quote})
         elif str(f).strip():
             facts_out.append({"statement": str(f).strip()[:360], "source_ids": [], "quote_or_detail": ""})
+
+    out_lang = str(a.get("output_language") or "zh-CN")
+    mode = str(a.get("analysis_mode") or "").strip().lower()
+    raw_judgment = str(a.get("model_judgment") or "")[:600]
+    has_internal_fallback_judgment = any(m in raw_judgment for m in _INTERNAL_FALLBACK_JUDGMENT_MARKERS)
+    model_judgment = _sanitize_public_model_judgment(
+        raw_judgment,
+        analysis_mode=mode,
+        output_language=out_lang,
+        max_len=600,
+    )
+    action_items = _sanitize_public_action_items(
+        a.get("action_items"),
+        analysis_mode=mode,
+        output_language=out_lang,
+        had_internal_judgment=has_internal_fallback_judgment,
+        limit=6,
+        max_len=240,
+    )
+
     return {
         "chinese_title": str(a.get("chinese_title") or ""),
         "english_title": str(a.get("english_title") or ""),
         "summary_zh": str(a.get("summary_zh") or "")[:900],
         "summary_en": str(a.get("summary_en") or "")[:900],
         "why_it_matters": str(a.get("why_it_matters") or "")[:500],
-        "output_language": str(a.get("output_language") or "zh-CN"),
+        "output_language": out_lang,
         "timeliness": str(a.get("timeliness") or ""),
         "facts": facts_out,
         "inferences": [str(x)[:300] for x in (a.get("inferences") or [])[:8] if str(x).strip()],
         "rumors": [str(x)[:300] for x in (a.get("rumors") or [])[:8] if str(x).strip()],
-        "model_judgment": str(a.get("model_judgment") or "")[:600],
-        "action_items": [str(x)[:240] for x in (a.get("action_items") or [])[:6] if str(x).strip()],
+        "model_judgment": model_judgment,
+        "action_items": action_items,
     }
 
 
@@ -248,6 +433,8 @@ def sanitize_public_item_detail(
     dims: dict[str, Any],
     siblings: list[tuple[Item, dict[str, Any]]],
     public_profile: UserProfile,
+    *,
+    blocked_tags: set[str] | None = None,
 ) -> dict[str, Any]:
     """Strict public item detail DTO: structured summary + verifiable facts + safe URLs, ZERO scraped full body."""
     base_summary = serialize_item_summary(
@@ -259,11 +446,14 @@ def sanitize_public_item_detail(
         cluster_size=len(siblings) + 1,
         cluster_sources=list(dict.fromkeys([item.source, *[s.source for s, _ in siblings if s.source]]))[:4],
     )
-    out = sanitize_public_item_summary(base_summary)
+    out = sanitize_public_item_summary(base_summary, blocked_tags=blocked_tags)
     out["analysis"] = _sanitize_public_analysis(item.analysis)
     out["evidence_audit"] = _sanitize_public_evidence_audit(dims.get("evidence_audit"))
     out["cluster_siblings"] = [
-        sanitize_public_item_summary(serialize_item_summary(sib, sdims, include_body=False, is_read=False))
+        sanitize_public_item_summary(
+            serialize_item_summary(sib, sdims, include_body=False, is_read=False),
+            blocked_tags=blocked_tags,
+        )
         for sib, sdims in siblings
     ]
     return assert_no_forbidden_keys(out)
@@ -457,6 +647,7 @@ def sanitize_public_overview(
     *,
     public_item_ids: set[str],
     muted_sources_lower: set[str],
+    lang: str = "zh-CN",
 ) -> dict[str, Any]:
     """Strict recursive allowlist DTO for `/api/analytics/overview` in public showcase mode."""
     ctx_in = raw.get("context") if isinstance(raw.get("context"), dict) else {}
@@ -521,9 +712,23 @@ def sanitize_public_overview(
         for x in (raw.get("decision_queue") or [])
         if isinstance(x, dict) and str(x.get("item_id") or "") in public_item_ids
     ]
+    eff_lang = normalize_language(lang)
+    hrs_val = int(af_in.get("hours_ago") or 0)
+    pub_win_lbl = (
+        (f"Last {hrs_val}h" if eff_lang == "en" else f"近 {hrs_val} 小时")
+        if hrs_val > 0
+        else ("public showcase window" if eff_lang == "en" else "公开态势窗口")
+    )
+    public_overall_synthesis = synthesize_public_overall_from_summaries(
+        queue_out,
+        lang=eff_lang,
+        window_label=pub_win_lbl,
+        max_trends=4,
+    )
 
     result = {
         "public_showcase": True,
+        "overall_synthesis": public_overall_synthesis,
         "context": {
             "generated_at": str(ctx_in.get("generated_at") or ""),
             "timezone": str(ctx_in.get("timezone") or "UTC"),
@@ -623,9 +828,23 @@ def sanitize_public_holo(raw: dict[str, Any], *, public_item_ids: set[str]) -> d
                 "output_language": str(n.get("output_language") or "zh-CN"),
                 "why_it_matters": str(n.get("why_it_matters") or "")[:300],
                 "match_reasons": _sanitize_match_reasons(n.get("match_reasons")),
-                "action_items": [str(a)[:200] for a in (n.get("action_items") or [])[:4] if str(a).strip()],
+                "action_items": _sanitize_public_action_items(
+                    n.get("action_items"),
+                    analysis_mode=str(n.get("analysis_mode") or "fallback"),
+                    output_language=str(n.get("output_language") or "zh-CN"),
+                    had_internal_judgment=any(
+                        m in str(n.get("model_judgment") or "") for m in _INTERNAL_FALLBACK_JUDGMENT_MARKERS
+                    ),
+                    limit=4,
+                    max_len=200,
+                ),
                 "facts_preview": [str(f)[:160] for f in (n.get("facts_preview") or [])[:2] if str(f).strip()],
-                "model_judgment": str(n.get("model_judgment") or "")[:200],
+                "model_judgment": _sanitize_public_model_judgment(
+                    n.get("model_judgment"),
+                    analysis_mode=str(n.get("analysis_mode") or "fallback"),
+                    output_language=str(n.get("output_language") or "zh-CN"),
+                    max_len=200,
+                ),
                 "tags": [str(t) for t in (n.get("tags") or [])[:8] if str(t).strip()],
                 "evidence_status": str(n.get("evidence_status") or "primary_only"),
                 "source": str(n.get("source") or ""),
@@ -698,9 +917,25 @@ def sanitize_public_holo(raw: dict[str, Any], *, public_item_ids: set[str]) -> d
     )
 
 
-def _compose_public_brief_markdown(title: str, sections: list[dict[str, Any]]) -> str:
+def _compose_public_brief_markdown(
+    title: str,
+    sections: list[dict[str, Any]],
+    *,
+    overall_synthesis: dict[str, Any] | None = None,
+    language: str = "zh-CN",
+) -> str:
     """Synthesize safe public markdown strictly from filtered public section items (never pass raw markdown)."""
+    is_en = normalize_language(language) == "en"
     lines: list[str] = [f"# {title}".strip()]
+    syn = overall_synthesis if isinstance(overall_synthesis, dict) else {}
+    if syn.get("overall_judgment"):
+        lines.append("\n## Overall Judgment & Core Trends" if is_en else "\n## 总体判断与核心趋势")
+        if syn.get("headline"):
+            lines.append(f"**{syn['headline']}**")
+        lines.append(str(syn["overall_judgment"]))
+        for tr in (syn.get("trends") or [])[:4]:
+            if isinstance(tr, dict) and tr.get("title"):
+                lines.append(f"- **{tr['title']}**: {tr.get('summary', '')}")
     for sec in sections:
         lines.append(f"\n## {sec['title']}")
         for it in sec.get("items") or []:
@@ -732,6 +967,11 @@ def sanitize_public_brief(
     sections_out: list[dict[str, Any]] = []
     surviving_ids: list[str] = []
     seen_ids: set[str] = set()
+
+    brief_lang = str(raw.get("language") or "zh-CN")
+    brief_kind = str(raw.get("kind") or "daily")
+    brief_wk = str(raw.get("window_key") or "")
+    brief_created = str(raw.get("created_at") or "")
 
     for sec in raw.get("sections") or []:
         if not isinstance(sec, dict):
@@ -771,10 +1011,15 @@ def sanitize_public_brief(
                 seen_ids.add(iid)
                 surviving_ids.append(iid)
         if sec_items:
+            safe_sec_id, safe_sec_title = _safe_public_section_id_and_title(
+                str(sec.get("id") or ""),
+                brief_lang,
+                len(sections_out) + 1,
+            )
             sections_out.append(
                 {
-                    "id": str(sec.get("id") or ""),
-                    "title": str(sec.get("title") or ""),
+                    "id": safe_sec_id,
+                    "title": safe_sec_title,
                     "items": sec_items,
                 }
             )
@@ -788,18 +1033,31 @@ def sanitize_public_brief(
     if not surviving_ids and not sections_out:
         return None
 
-    title = str(raw.get("title") or "")[:200]
+    title = _safe_public_brief_title(brief_kind, brief_wk, brief_created, brief_lang)
+    pub_sec_items = [it for sec in sections_out for it in (sec.get("items") or [])]
+    pub_syn = synthesize_public_overall_from_summaries(
+        pub_sec_items,
+        lang=brief_lang,
+        window_label=title,
+        max_trends=4,
+    )
     return assert_no_forbidden_keys(
         {
             "brief_id": str(raw.get("brief_id") or ""),
-            "kind": str(raw.get("kind") or "daily"),
-            "window_key": str(raw.get("window_key") or ""),
+            "kind": brief_kind,
+            "window_key": brief_wk,
             "title": title,
-            "language": str(raw.get("language") or "zh-CN"),
-            "created_at": str(raw.get("created_at") or ""),
+            "language": brief_lang,
+            "created_at": brief_created,
             "item_ids": surviving_ids[:80],
+            "overall_synthesis": pub_syn,
             "sections": sections_out,
-            "markdown": _compose_public_brief_markdown(title, sections_out),
+            "markdown": _compose_public_brief_markdown(
+                title,
+                sections_out,
+                overall_synthesis=pub_syn,
+                language=brief_lang,
+            ),
         }
     )
 
@@ -844,16 +1102,29 @@ def sanitize_public_timeline(raw: dict[str, Any], *, public_item_ids: set[str]) 
         elif san.get("priority_tier") == "P1":
             p1_count += 1
 
+    ent_lbl = str(raw.get("entity") or "")
+    days_val = int(raw.get("days") or 30)
+    if not events_out:
+        pub_ent_judgment = f"近 {days_val} 天公开信号中暂无与「{ent_lbl}」直接相关的记录。"
+    else:
+        lead_t = str(events_out[0].get("chinese_title") or events_out[0].get("title") or "")[:75]
+        pace = "高频突发演进" if p0_count >= 2 else ("持续实质推进" if (p0_count >= 1 or p1_count >= 3) else "常规动态更新")
+        pub_ent_judgment = (
+            f"总体判断：近 {days_val} 天「{ent_lbl}」呈{pace}态势，共覆盖 {len(events_out)} 起公开事件"
+            f"（{len(sources_seen)} 个来源，P0 {p0_count} / P1 {p1_count}）；最新关键节点：《{lead_t}》。"
+        )
+
     return assert_no_forbidden_keys(
         {
-            "entity": str(raw.get("entity") or ""),
+            "entity": ent_lbl,
             "query": str(raw.get("query") or ""),
             "terms": [str(t) for t in (raw.get("terms") or [])[:12]],
-            "days": int(raw.get("days") or 30),
+            "days": days_val,
             "total_events": len(events_out),
             "distinct_sources": len(sources_seen),
             "p0_count": p0_count,
             "p1_count": p1_count,
+            "overall_judgment": pub_ent_judgment,
             "daily_series": [{"day": d, "count": by_day[d]} for d in sorted(by_day.keys())],
             "events": events_out,
             "presets": [
@@ -909,6 +1180,10 @@ def create_public_app(
     trust_proxy_headers: bool = False,
     proxy_mode: str | None = None,
     site_title: str = "ARGUS 全球 AI 情报态势台",
+    public_base_url: str | None = None,
+    google_site_verification: str | None = None,
+    bing_site_verification: str | None = None,
+    site_verifications: dict[str, str] | None = None,
     search_rate_limit_per_min: int = 24,
     global_rate_limit_per_min: int = 180,
     max_concurrent_searches: int = 6,
@@ -918,6 +1193,20 @@ def create_public_app(
     eff_proxy_mode = (proxy_mode or ("nginx" if trust_proxy_headers else "none")).strip().lower()
     if eff_proxy_mode not in {"none", "nginx", "cloudflare"}:
         raise ValueError(f"Unsupported proxy_mode: {eff_proxy_mode!r}")
+    raw_base_url = public_base_url if public_base_url is not None else os.getenv("ARGUS_PUBLIC_BASE_URL", "")
+    configured_base_url = normalize_public_base_url(raw_base_url)
+    raw_verifications: dict[str, str] = {}
+    for pkey, _, env_var in SITE_VERIFICATION_PROVIDERS:
+        env_val = os.getenv(env_var, "")
+        if env_val.strip():
+            raw_verifications[pkey] = env_val
+    if site_verifications:
+        raw_verifications.update(site_verifications)
+    if google_site_verification is not None:
+        raw_verifications["google"] = google_site_verification
+    if bing_site_verification is not None:
+        raw_verifications["bing"] = bing_site_verification
+    eff_site_verifications = normalize_site_verifications(raw_verifications)
 
     settings = settings_override or Settings.load(
         config_path,
@@ -978,22 +1267,111 @@ def create_public_app(
             dq.append(now_m)
             return True
 
+    _cache_lock = threading.Lock()
+    _pub_snapshot_cache: dict[str, Any] = {
+        "stamp": None,
+        "filter_prof": None,
+        "muted_src_lower": set(),
+        "blocked_tags": set(),
+        "pub_map": {},
+    }
+
+    def _db_version_stamp() -> tuple[Any, ...]:
+        db_p = getattr(store, "db_path", None)
+        stat_key: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0)
+        if db_p is not None:
+            try:
+                st = Path(db_p).stat()
+                wal_p = Path(f"{db_p}-wal")
+                wst = wal_p.stat() if wal_p.exists() else None
+                stat_key = (
+                    st.st_ino,
+                    st.st_mtime_ns,
+                    st.st_size,
+                    wst.st_mtime_ns if wst else 0,
+                    wst.st_size if wst else 0,
+                )
+            except OSError:
+                stat_key = (0, 0, 0, 0, 0)
+        db_sig: tuple[Any, ...] = (0, "", 0, 0, "")
+        try:
+            with store.connection() as conn:
+                irow = conn.execute(
+                    "SELECT COUNT(*), COALESCE(MAX(collected_at), ''), COALESCE(MAX(rowid), 0) FROM items"
+                ).fetchone()
+                prow = conn.execute(
+                    "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM user_profiles"
+                ).fetchone()
+                if irow is not None and prow is not None:
+                    db_sig = (int(irow[0]), str(irow[1]), int(irow[2]), int(prow[0]), str(prow[1]))
+        except Exception:
+            db_sig = (-1, "", -1, -1, "")
+        return (stat_key, db_sig)
+
     def _canonical_public_profile() -> UserProfile:
         """Fixed canonical public topics; never reflects admin's custom topics/weights."""
         return UserProfile(profile_name="argus-public-showcase", topics=default_profile_topics())
 
-    def _analytics_filter_profile() -> tuple[UserProfile, set[str]]:
-        """Fixed public topics + admin's internal mute deny list (solely for hiding excluded items)."""
-        admin_prof = store.load_profile(settings.profile.profile_name)
-        m_src = list(admin_prof.muted_sources) if admin_prof else []
-        m_kw = list(admin_prof.muted_keywords) if admin_prof else []
+    def _analytics_filter_profile() -> tuple[UserProfile, set[str], set[str]]:
+        """Fixed public topics + admin's internal mute deny list + private custom topic tag deny set."""
+        m_src: list[str] = []
+        m_kw: list[str] = []
+        private_topic_tokens: set[str] = set()
+        try:
+            with store.connection() as conn:
+                rows = conn.execute("SELECT profile_json FROM user_profiles").fetchall()
+            for r in rows:
+                try:
+                    pobj = UserProfile.model_validate_json(r["profile_json"])
+                except Exception:
+                    continue
+                m_src.extend(pobj.muted_sources)
+                m_kw.extend(pobj.muted_keywords)
+                for tp in pobj.topics:
+                    tid = str(tp.id or "").strip().lower()
+                    tname = str(tp.name or "").strip().lower()
+                    if tid and tid not in _CANONICAL_PUBLIC_TOPIC_IDS:
+                        private_topic_tokens.add(tid)
+                        if tname:
+                            private_topic_tokens.add(tname)
+        except Exception:
+            admin_prof = store.load_profile(settings.profile.profile_name)
+            if admin_prof:
+                m_src.extend(admin_prof.muted_sources)
+                m_kw.extend(admin_prof.muted_keywords)
+                for tp in admin_prof.topics:
+                    tid = str(tp.id or "").strip().lower()
+                    tname = str(tp.name or "").strip().lower()
+                    if tid and tid not in _CANONICAL_PUBLIC_TOPIC_IDS:
+                        private_topic_tokens.add(tid)
+                        if tname:
+                            private_topic_tokens.add(tname)
+
+        dedup_src = list(dict.fromkeys(m_src))
+        dedup_kw = list(dict.fromkeys(m_kw))
         prof = UserProfile(
             profile_name="argus-public-showcase",
             topics=default_profile_topics(),
-            muted_sources=m_src,
-            muted_keywords=m_kw,
+            muted_sources=dedup_src,
+            muted_keywords=dedup_kw,
         )
-        return prof, {s.strip().lower() for s in m_src if s.strip()}
+        muted_src_lower = {s.strip().lower() for s in dedup_src if s.strip()}
+        blocked_tags = private_topic_tokens | {k.strip().lower() for k in dedup_kw if k.strip()}
+        return prof, muted_src_lower, blocked_tags
+
+    def _scrub_item_private_tags(item: Item, blocked_tags: set[str]) -> Item:
+        if not blocked_tags:
+            return item
+        clean_tags = _filter_public_tags(item.tags, blocked_tags, limit=12)
+        raw_a = item.analysis if isinstance(item.analysis, dict) else {}
+        if isinstance(raw_a.get("topic_tags"), list):
+            clean_a = dict(raw_a)
+            clean_a["topic_tags"] = _filter_public_tags(raw_a.get("topic_tags"), blocked_tags, limit=10)
+        else:
+            clean_a = raw_a
+        if clean_tags == item.tags and clean_a is raw_a:
+            return item
+        return item.model_copy(update={"tags": clean_tags, "analysis": clean_a})
 
     def _public_scope(scope: str) -> str:
         s = (scope or "signal").strip().lower()
@@ -1010,13 +1388,38 @@ def create_public_app(
         return True
 
     def _collect_public_items() -> tuple[UserProfile, set[str], dict[str, tuple[Item, dict[str, Any]]]]:
-        filter_prof, muted_src_lower = _analytics_filter_profile()
+        stamp = _db_version_stamp()
+        with _cache_lock:
+            if _pub_snapshot_cache["stamp"] == stamp and _pub_snapshot_cache["filter_prof"] is not None:
+                return (
+                    _pub_snapshot_cache["filter_prof"],
+                    _pub_snapshot_cache["muted_src_lower"],
+                    _pub_snapshot_cache["pub_map"],
+                )
+        filter_prof, muted_src_lower, blocked_tags = _analytics_filter_profile()
         pub_map: dict[str, tuple[Item, dict[str, Any]]] = {}
         for it in store.all_items():
             dims = classify_item_dimensions(it, [])
             if _is_public_item(it, dims, filter_prof):
-                pub_map[it.item_id] = (it, dims)
+                clean_it = _scrub_item_private_tags(it, blocked_tags)
+                pub_map[clean_it.item_id] = (clean_it, dims)
+        with _cache_lock:
+            _pub_snapshot_cache["stamp"] = stamp
+            _pub_snapshot_cache["filter_prof"] = filter_prof
+            _pub_snapshot_cache["muted_src_lower"] = muted_src_lower
+            _pub_snapshot_cache["blocked_tags"] = blocked_tags
+            _pub_snapshot_cache["pub_map"] = pub_map
         return filter_prof, muted_src_lower, pub_map
+
+    def _safe_origin_or_400(request: Request) -> str:
+        try:
+            return resolve_public_origin(
+                request,
+                configured_base_url=configured_base_url,
+                proxy_mode=eff_proxy_mode,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.middleware("http")
     async def public_readonly_security_middleware(request: Request, call_next) -> Response:
@@ -1026,6 +1429,9 @@ def create_public_app(
                 {"detail": "Method Not Allowed: public showcase is strictly read-only"},
                 status_code=405,
             )
+        elif path.startswith("/static/") and path.lower().endswith((".html", ".htm")):
+            # Block direct access to raw HTML templates (index.html / login.html / mobile.html)
+            response = JSONResponse({"detail": "Not Found"}, status_code=404)
         else:
             client_ip, is_conservative = _extract_client_ip(request, proxy_mode=eff_proxy_mode)
             eff_global_rl = max(1, global_rate_limit_per_min // 2) if is_conservative else global_rate_limit_per_min
@@ -1059,30 +1465,202 @@ def create_public_app(
             elif path == "/api/search":
                 response.headers["Cache-Control"] = "public, max-age=30"
                 response.headers["Vary"] = "Accept-Language, Accept-Encoding"
+                response.headers["X-Robots-Tag"] = "noindex, nofollow"
             elif path.startswith("/api/"):
                 response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=180"
                 response.headers["Vary"] = "Accept-Language, Accept-Encoding"
-            elif path in {"/", "/manifest.json", "/sw.js"}:
+                response.headers["X-Robots-Tag"] = "noindex, nofollow"
+            elif path in {"/healthz", "/sw.js"}:
                 response.headers["Cache-Control"] = "public, max-age=60"
+                response.headers["X-Robots-Tag"] = "noindex, nofollow"
+            elif path in {"/robots.txt", "/sitemap.xml", "/feed.xml"}:
+                response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=600"
+                response.headers["Vary"] = "Accept-Encoding"
+            elif path == "/" or path.startswith(("/items/", "/briefs/", "/topics/")):
+                response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=180"
+                response.headers["Vary"] = "Accept-Encoding"
+                response.headers["X-Robots-Tag"] = "index, follow"
+            elif path == "/manifest.json":
+                response.headers["Cache-Control"] = "public, max-age=3600"
         else:
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    def _collect_sorted_public_summaries(
+        pub_map: dict[str, tuple[Item, dict[str, Any]]],
+        *,
+        sort_by: str = "score",
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        pub_prof = _canonical_public_profile()
+        pairs = list(pub_map.values())
+        if sort_by == "newest":
+            pairs.sort(
+                key=lambda p: (p[0].published_at or p[0].collected_at, float(p[0].score or 0.0)),
+                reverse=True,
+            )
+        else:
+            pairs.sort(
+                key=lambda p: (float(p[0].score or 0.0), p[0].published_at or p[0].collected_at),
+                reverse=True,
+            )
+        out: list[dict[str, Any]] = []
+        for it, dims in pairs[:limit]:
+            raw_sum = serialize_item_summary(it, dims, include_body=False, is_read=False, profile=pub_prof)
+            out.append(sanitize_public_item_summary(raw_sum))
+        return out
+
+    def _collect_public_briefs(
+        pub_map: dict[str, tuple[Item, dict[str, Any]]],
+        *,
+        limit: int = 60,
+    ) -> list[dict[str, Any]]:
+        pub_ids = set(pub_map.keys())
+        scan_limit = max(limit * 5, 200)
+        out: list[dict[str, Any]] = []
+        for b in store.list_briefings(limit=scan_limit):
+            san = sanitize_public_brief(b, public_item_ids=pub_ids, public_items_by_id=pub_map)
+            if san is not None:
+                out.append(san)
+                if len(out) >= limit:
+                    break
+        return out
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/")
-    def index() -> Response:
+    def index(request: Request, lang: str | None = Query(None)) -> Response:
         index_file = STATIC_DIR / "index.html"
         if not index_file.is_file():
             raise HTTPException(status_code=500, detail="Frontend assets missing")
-        html = index_file.read_text(encoding="utf-8")
-        marker = '<meta name="argus-mode" content="public-showcase" />'
-        if marker not in html and "</head>" in html:
-            html = html.replace("</head>", f"  {marker}\n</head>", 1)
-        if "<body>" in html:
-            html = html.replace("<body>", '<body class="is-public-showcase">', 1)
-        return HTMLResponse(content=html)
+        html_tpl = index_file.read_text(encoding="utf-8")
+        _, _, pub_map = _collect_public_items()
+        top_items = _collect_sorted_public_summaries(pub_map, sort_by="score", limit=12)
+        recent_briefs = _collect_public_briefs(pub_map, limit=4)
+        pub_sources = {it.source for it, _ in pub_map.values() if it.source}
+        origin = _safe_origin_or_400(request)
+        eff_lang = normalize_seo_lang(lang)
+        rendered = inject_public_index_seo(
+            html_tpl,
+            origin=origin,
+            site_title=site_title,
+            lang=eff_lang,
+            asset_version=ASSET_VERSION,
+            top_items=top_items,
+            recent_briefs=recent_briefs,
+            total_public_items=len(pub_map),
+            active_source_count=len(pub_sources),
+            site_verifications=eff_site_verifications,
+        )
+        return HTMLResponse(content=rendered)
+
+    @app.get("/robots.txt", response_class=PlainTextResponse)
+    def robots_txt(request: Request) -> PlainTextResponse:
+        origin = _safe_origin_or_400(request)
+        return PlainTextResponse(render_public_robots_txt(origin), media_type="text/plain; charset=utf-8")
+
+    @app.get("/sitemap.xml")
+    def sitemap_xml(request: Request) -> Response:
+        _, _, pub_map = _collect_public_items()
+        pub_items = _collect_sorted_public_summaries(pub_map, sort_by="newest", limit=500)
+        pub_briefs = _collect_public_briefs(pub_map, limit=60)
+        origin = _safe_origin_or_400(request)
+        xml = render_public_sitemap_xml(origin=origin, public_items=pub_items, public_briefs=pub_briefs)
+        return Response(content=xml, media_type="application/xml; charset=utf-8")
+
+    @app.get("/feed.xml")
+    def rss_feed(request: Request, lang: str | None = Query(None)) -> Response:
+        _, _, pub_map = _collect_public_items()
+        pub_items = _collect_sorted_public_summaries(pub_map, sort_by="newest", limit=40)
+        origin = _safe_origin_or_400(request)
+        eff_lang = normalize_seo_lang(lang)
+        xml = render_public_rss_feed(origin=origin, site_title=site_title, lang=eff_lang, public_items=pub_items)
+        return Response(content=xml, media_type="application/rss+xml; charset=utf-8")
+
+    @app.get("/items/{item_id}")
+    def public_item_page(item_id: str, request: Request, lang: str | None = Query(None)) -> HTMLResponse:
+        filter_prof, _, blocked_tags = _analytics_filter_profile()
+        pub_prof = _canonical_public_profile()
+        item = store.get_item(item_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="Item not found")
+        dims = classify_item_dimensions(item, [])
+        if not _is_public_item(item, dims, filter_prof):
+            raise HTTPException(status_code=404, detail="Item not found")
+        clean_item = _scrub_item_private_tags(item, blocked_tags)
+        raw_siblings = store.list_cluster_siblings(item.cluster_id, exclude_item_id=item.item_id, limit=6)
+        pub_siblings: list[tuple[Item, dict[str, Any]]] = []
+        for sib in raw_siblings:
+            sdims = classify_item_dimensions(sib, [])
+            if _is_public_item(sib, sdims, filter_prof):
+                pub_siblings.append((_scrub_item_private_tags(sib, blocked_tags), sdims))
+        detail = sanitize_public_item_detail(clean_item, dims, pub_siblings, pub_prof, blocked_tags=blocked_tags)
+        origin = _safe_origin_or_400(request)
+        eff_lang = normalize_seo_lang(lang)
+        html_doc = render_public_item_page(
+            detail,
+            origin=origin,
+            site_title=site_title,
+            lang=eff_lang,
+            asset_version=ASSET_VERSION,
+        )
+        return HTMLResponse(content=html_doc)
+
+    @app.get("/briefs/{brief_id}")
+    def public_brief_page(brief_id: str, request: Request, lang: str | None = Query(None)) -> HTMLResponse:
+        _, _, pub_map = _collect_public_items()
+        pub_ids = set(pub_map.keys())
+        all_public_briefs = _collect_public_briefs(pub_map, limit=60)
+        target = next((b for b in all_public_briefs if b.get("brief_id") == brief_id), None)
+        if target is None:
+            for raw_b in store.list_briefings(limit=300):
+                if str(raw_b.get("brief_id") or "") == brief_id:
+                    target = sanitize_public_brief(raw_b, public_item_ids=pub_ids, public_items_by_id=pub_map)
+                    break
+        if target is None:
+            raise HTTPException(status_code=404, detail="Briefing not found")
+        origin = _safe_origin_or_400(request)
+        eff_lang = normalize_seo_lang(lang)
+        html_doc = render_public_brief_page(
+            target,
+            recent_briefs=all_public_briefs[:8],
+            origin=origin,
+            site_title=site_title,
+            lang=eff_lang,
+            asset_version=ASSET_VERSION,
+        )
+        return HTMLResponse(content=html_doc)
+
+    @app.get("/topics/{topic_id}")
+    def public_topic_page(topic_id: str, request: Request, lang: str | None = Query(None)) -> HTMLResponse:
+        if topic_id not in CANONICAL_TOPIC_MAP:
+            raise HTTPException(status_code=404, detail="Topic not found")
+        _, _, pub_map = _collect_public_items()
+        pub_prof = _canonical_public_profile()
+        matched: list[tuple[Item, dict[str, Any]]] = []
+        for it, dims in pub_map.values():
+            if _matches_filters(it, dims, scope="signal", topic=topic_id, unread_only=False, read_ids=set()):
+                matched.append((it, dims))
+        matched.sort(
+            key=lambda p: (float(p[0].score or 0.0), p[0].published_at or p[0].collected_at),
+            reverse=True,
+        )
+        items_out = [
+            sanitize_public_item_summary(serialize_item_summary(it, dims, include_body=False, is_read=False, profile=pub_prof))
+            for it, dims in matched[:40]
+        ]
+        origin = _safe_origin_or_400(request)
+        eff_lang = normalize_seo_lang(lang)
+        html_doc = render_public_topic_page(
+            topic_id,
+            items_out,
+            origin=origin,
+            site_title=site_title,
+            lang=eff_lang,
+            asset_version=ASSET_VERSION,
+        )
+        return HTMLResponse(content=html_doc)
 
     @app.get("/favicon.ico")
     def favicon() -> Response:
@@ -1172,6 +1750,7 @@ def create_public_app(
 
     @app.get("/api/analytics/overview")
     def public_overview(
+        request: Request,
         scope: str = Query("signal"),
         since_iso: str | None = None,
         until_iso: str | None = None,
@@ -1188,10 +1767,16 @@ def create_public_app(
         tiers: str | None = None,
         topics: str | None = None,
         sources: str | None = None,
+        lang: str | None = Query(None),
     ) -> dict[str, Any]:
         filter_prof, muted_src_lower, pub_map = _collect_public_items()
         pub_ids = set(pub_map.keys())
         eff_scope = _public_scope(scope)
+        eff_lang = detect_request_language(
+            explicit=lang,
+            accept_language=request.headers.get("accept-language"),
+            default=settings.delivery.language,
+        )
         safe_lid = _safe_public_lens_id(lens_id)
         safe_focus = focus_item_id if focus_item_id in pub_ids else ""
         lens_crit = _build_criteria_from_query(
@@ -1227,8 +1812,14 @@ def create_public_app(
             hours_ago=hours_ago,
             focus_item_id=safe_focus,
             lens_criteria=lens_crit,
+            lang=eff_lang,
         )
-        return sanitize_public_overview(raw, public_item_ids=pub_ids, muted_sources_lower=muted_src_lower)
+        return sanitize_public_overview(
+            raw,
+            public_item_ids=pub_ids,
+            muted_sources_lower=muted_src_lower,
+            lang=eff_lang,
+        )
 
     @app.get("/api/analytics/holo")
     def public_holo(
@@ -1390,7 +1981,7 @@ def create_public_app(
 
     @app.get("/api/items/{item_id}")
     def public_item_detail(item_id: str) -> dict[str, Any]:
-        filter_prof, _ = _analytics_filter_profile()
+        filter_prof, _, blocked_tags = _analytics_filter_profile()
         pub_prof = _canonical_public_profile()
         item = store.get_item(item_id)
         if item is None:
@@ -1398,13 +1989,14 @@ def create_public_app(
         dims = classify_item_dimensions(item, [])
         if not _is_public_item(item, dims, filter_prof):
             raise HTTPException(status_code=404, detail="Item not found")
+        clean_item = _scrub_item_private_tags(item, blocked_tags)
         raw_siblings = store.list_cluster_siblings(item.cluster_id, exclude_item_id=item.item_id, limit=6)
         pub_siblings: list[tuple[Item, dict[str, Any]]] = []
         for sib in raw_siblings:
             sdims = classify_item_dimensions(sib, [])
             if _is_public_item(sib, sdims, filter_prof):
-                pub_siblings.append((sib, sdims))
-        return sanitize_public_item_detail(item, dims, pub_siblings, pub_prof)
+                pub_siblings.append((_scrub_item_private_tags(sib, blocked_tags), sdims))
+        return sanitize_public_item_detail(clean_item, dims, pub_siblings, pub_prof, blocked_tags=blocked_tags)
 
     @app.get("/api/search")
     async def public_search(
@@ -1416,7 +2008,7 @@ def create_public_app(
         capped_limit = min(limit, 50)
         async with _search_sem:
             def _run() -> list[dict[str, Any]]:
-                filter_prof, _ = _analytics_filter_profile()
+                filter_prof, _, blocked_tags = _analytics_filter_profile()
                 pub_prof = _canonical_public_profile()
                 found = store.search_public_items(q, limit=capped_limit)
                 out: list[dict[str, Any]] = []
@@ -1426,8 +2018,9 @@ def create_public_app(
                         continue
                     if not _matches_filters(it, dims, scope=eff_scope):
                         continue
-                    raw_sum = serialize_item_summary(it, dims, include_body=False, is_read=False, profile=pub_prof)
-                    out.append(sanitize_public_item_summary(raw_sum))
+                    clean_it = _scrub_item_private_tags(it, blocked_tags)
+                    raw_sum = serialize_item_summary(clean_it, dims, include_body=False, is_read=False, profile=pub_prof)
+                    out.append(sanitize_public_item_summary(raw_sum, blocked_tags=blocked_tags))
                     if len(out) >= capped_limit:
                         break
                 return assert_no_forbidden_keys(out)
@@ -1526,5 +2119,39 @@ def create_public_app(
             )
         out.sort(key=lambda c: (c["max_score"], c["last_seen_at"]), reverse=True)
         return assert_no_forbidden_keys(out[:limit])
+
+    def _safe_intel_portal_url(raw_val: str | None) -> str:
+        from urllib.parse import urlsplit
+
+        default_url = "https://aurelisapi.com/intel"
+        candidate = (raw_val or "").strip().rstrip("/")
+        if not candidate:
+            return default_url
+        parts = urlsplit(candidate)
+        host = (parts.hostname or "").lower()
+        if (
+            parts.scheme != "https"
+            or parts.username is not None
+            or parts.password is not None
+            or parts.query
+            or parts.fragment
+            or not (host == "aurelisapi.com" or host.endswith(".aurelisapi.com"))
+        ):
+            return default_url
+        return candidate
+
+    raw_intel_portal = _safe_intel_portal_url(os.getenv("ARGUS_INTEL_PORTAL_URL"))
+
+    @app.api_route("/intel", methods=["GET", "HEAD"])
+    def public_intel_redirect() -> RedirectResponse:
+        return RedirectResponse(url=raw_intel_portal, status_code=302, headers={"Cache-Control": "no-store"})
+
+    @app.api_route("/intel/onboarding", methods=["GET", "HEAD"])
+    def public_intel_onboarding_redirect() -> RedirectResponse:
+        return RedirectResponse(
+            url=f"{raw_intel_portal}/onboarding",
+            status_code=302,
+            headers={"Cache-Control": "no-store"},
+        )
 
     return app

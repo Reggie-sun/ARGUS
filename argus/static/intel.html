@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0D1118" />
+  <title>ARGUS 个人专属情报台 · Powered by AURELIS</title>
+  <link rel="icon" type="image/svg+xml" href="/intel/static/favicon.svg" />
+  <link rel="stylesheet" href="/intel/static/intel.css?v=20261231b" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#heroSection">
+        <svg class="brand-mark" viewBox="0 0 24 24" width="22" height="22" fill="none" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6" />
+          <circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="1.4" stroke-opacity="0.7" />
+          <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+          <path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+        <span class="brand-name">ARGUS</span>
+        <span class="brand-sub">个人专属全球情报引擎 · AURELIS 多租户版</span>
+      </a>
+      <nav class="topbar-actions" id="authBar" aria-label="主导航">
+        <div class="topbar-nav-links" id="intelMobileNavTray">
+          <a class="btn btn-ghost btn-sm" id="backToShowcaseLink" href="/">← 返回态势总览</a>
+          <a class="btn btn-ghost btn-sm" id="aurelisTopupTopLink" href="https://aurelisapi.com/wallet" target="_blank" rel="noopener noreferrer">AURELIS 充值 Token ↗</a>
+          <span class="pill pill-muted" id="authStatus">未登录 · 公开样板模式</span>
+          <button class="btn btn-ghost btn-sm" id="signOutBtn" type="button" hidden>退出登录</button>
+        </div>
+        <div class="topbar-nav-quick">
+          <button
+            type="button"
+            id="intelMobileMenuBtn"
+            class="btn-icon intel-mobile-menu-btn"
+            aria-expanded="false"
+            aria-controls="intelMobileNavTray"
+            aria-label="展开导航与账号菜单"
+            title="导航与账号"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button type="button" id="intelThemeToggleBtn" class="btn-icon" aria-label="切换到暗色态势模式" title="切换到暗色态势模式">
+            <svg id="intelThemeIconSun" class="is-hidden" viewBox="0 0 24 24" width="17" height="17" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="1.6" />
+              <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+            <svg id="intelThemeIconMoon" viewBox="0 0 24 24" width="17" height="17" fill="none" aria-hidden="true">
+              <path d="M20 14.5A8 8 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5Z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <button class="btn btn-primary btn-sm" id="signInBtn" type="button">登录 AURELIS 打造专属台</button>
+          <button class="btn btn-primary btn-sm" id="newRadarBtn" type="button" hidden>+ 30 秒新建专属雷达</button>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Inline AURELIS Login Modal (for localhost / direct access without Nginx /sign-in) -->
+  <div class="modal-backdrop" id="loginModal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="loginModalTitle">
+      <div class="panel-header">
+        <div>
+          <h2 id="loginModalTitle">登录你的 AURELIS 专属情报账号</h2>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeLoginModalBtn" type="button">关闭</button>
+      </div>
+
+      <div class="login-options">
+        <div class="login-box">
+          <strong>方式 1 · 使用 AURELIS 官方账号登录（生产同域免登）</strong>
+          <p class="muted">在 aurelisapi.com 登录后，/intel 将自动同步你的 AURELIS 会话并隔离专属雷达与模型网关。</p>
+          <a class="btn btn-primary" id="aurelisPortalSignInLink" href="https://aurelisapi.com/sign-in?redirect=/intel/onboarding">前往 AURELIS 官网登录</a>
+        </div>
+
+        <div class="login-box">
+          <strong>方式 2 · 粘贴 AURELIS 浏览器 Session Token 登录</strong>
+          <p class="muted">直接校验本机 AURELIS 网关（/api/internal/argus/session），不支持只读 PAT。</p>
+          <div class="token-row">
+            <input id="manualTokenInput" type="password" placeholder="粘贴 AURELIS Bearer Session Token..." autocomplete="off" />
+            <button class="btn btn-ghost" id="manualTokenLoginBtn" type="button">验证登录</button>
+          </div>
+        </div>
+
+        <div class="login-box" id="devLocalLoginBox" hidden>
+          <strong>方式 3 · 本机回环开发体验登录（双账号隔离演示）</strong>
+          <p class="muted">仅在显式开启本机开发模式且访问 127.0.0.1 时可用（生产默认关闭 404）。</p>
+          <div class="hero-cta-row">
+            <button class="btn btn-primary btn-sm" id="devLoginAliceBtn" type="button">一键体验 · Alice（AI 最前沿）</button>
+            <button class="btn btn-ghost btn-sm" id="devLoginBobBtn" type="button">一键体验 · Bob（Pro / 出海 SaaS）</button>
+          </div>
+        </div>
+      </div>
+      <div class="muted mt-sm" id="loginModalMsg"></div>
+    </div>
+  </div>
+
+  <main class="container">
+    <!-- Hero Banner: Always tells visitors this can be tailored to their own direction -->
+    <section class="hero-card" id="heroSection">
+      <div class="hero-copy">
+        <h1>不止看 AI 前沿——30 秒自动打造<span class="accent">你个人专属</span>的情报雷达</h1>
+        <p class="hero-desc">
+          用一句话告诉 ARGUS 你想追踪的方向（如「大宗商品情报与官方报告」「AI 最前沿与 Agent」「出海 SaaS」「具身智能」「美股芯片投研」），
+          系统自动编译追踪蓝图、匹配经许可审核的全球一手源，并支持按需与定时生成严格时间窗日报与周报。
+        </p>
+        <div class="hero-cta-row">
+          <button class="btn btn-accent-outline btn-lg" id="heroStartBtn" type="button">开始打造我的专属雷达</button>
+          <a class="btn btn-ghost btn-lg" href="#showcaseSection">先看「AI 最前沿」运行样板</a>
+        </div>
+      </div>
+      <div class="hero-metrics" id="quotaMetrics" hidden>
+        <div class="metric-box">
+          <div class="metric-label">当前账号</div>
+          <div class="metric-val" id="metricUser">-</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">套餐等级</div>
+          <div class="metric-val" id="metricPlan">-</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">活跃雷达</div>
+          <div class="metric-val" id="metricRadars">0 / 2</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">今日建台配额</div>
+          <div class="metric-val" id="metricDrafts">0 / 5</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3-Step Auto-Radar Onboarding Wizard (Authenticated) -->
+    <section class="panel" id="wizardSection" hidden>
+      <div class="panel-header">
+        <div>
+          <h2>30 秒专属情报台生成器</h2>
+          <p class="muted">先预览真实命中样例与验活状态，确认激活前零正式订阅残留。</p>
+        </div>
+        <button class="btn btn-ghost" id="closeWizardBtn" type="button">收起向导</button>
+      </div>
+
+      <div class="wizard-grid">
+        <div class="wizard-step">
+          <div class="step-tag">STEP 1 · 选方向、细分维度或一句话描述</div>
+          <div class="pack-grid" id="packGrid"></div>
+          <div id="packScopeNotice" class="scope-notice-box" hidden></div>
+          <div id="packFacetsContainer" class="facets-container" hidden></div>
+          <label class="field-label" for="intentInput">你想往哪个方向找？（支持中英文）</label>
+          <textarea id="intentInput" rows="3" placeholder="例：我想追原油与黄金宏观驱动、官方能源报告和央行政策变化，不要营销号和喊单"></textarea>
+
+          <label class="field-label" for="radarNameInput">雷达名称（可留空自动命名）</label>
+          <input id="radarNameInput" type="text" placeholder="例如：大宗商品与宏观跟踪雷达" />
+        </div>
+
+        <div class="wizard-step">
+          <div class="step-tag">STEP 2 · 3 组快速校准</div>
+
+          <div class="chip-group">
+            <div class="chip-title">你的视角</div>
+            <div class="chips" data-group="perspective">
+              <button type="button" class="chip active" data-value="engineering">工程师（Release / SDK / 架构）</button>
+              <button type="button" class="chip" data-value="research">研究者（论文 / 开源 / 基准）</button>
+              <button type="button" class="chip" data-value="business">创业者（产品 / 竞品 / 商业模式）</button>
+              <button type="button" class="chip" data-value="investor">投资人（供应链 / CapEx / 政策）</button>
+              <button type="button" class="chip" data-value="trader">交易 / 基本面（供需 / 库存 / 央行 / 催化）</button>
+            </div>
+          </div>
+
+          <div class="chip-group">
+            <div class="chip-title">信息门槛</div>
+            <div class="chips" data-group="signal_threshold">
+              <button type="button" class="chip active" data-value="breakthrough">只看颠覆性突破（P0 / P1 高信噪比）</button>
+              <button type="button" class="chip" data-value="balanced">均衡追踪</button>
+              <button type="button" class="chip" data-value="comprehensive">全量覆盖</button>
+            </div>
+          </div>
+
+          <div class="chip-group">
+            <div class="chip-title">语言偏好</div>
+            <div class="chips" data-group="language_pref">
+              <button type="button" class="chip active" data-value="global_zh">全球英文一手源（自动中文精读）+ 中文</button>
+              <button type="button" class="chip" data-value="en_only">仅英文一手源</button>
+              <button type="button" class="chip" data-value="zh_only">仅中文源</button>
+            </div>
+          </div>
+
+          <label class="field-label" for="antiNoiseInput">明确不想看什么噪音（逗号分隔）</label>
+          <input id="antiNoiseInput" type="text" placeholder="例：零基础入门, 营销软文, 标题党" />
+
+          <label class="field-label" for="customUrlsInput">可选：补充你自己的行业 RSS/官网链接（严格租户私有隔离，每行一个）</label>
+          <textarea id="customUrlsInput" rows="2" placeholder="https://example.com/feed.xml"></textarea>
+
+          <div class="wizard-actions">
+            <button class="btn btn-primary btn-lg" id="generateDraftBtn" type="button">生成我的专属雷达蓝图预览</button>
+            <span class="muted" id="draftStatusMsg"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- STEP 3: WYSIWYG Draft Preview -->
+      <div class="draft-preview" id="draftPreview" hidden>
+        <div class="draft-header">
+          <div>
+            <div class="step-tag">STEP 3 · 所见即所得草稿预览（确认前零副作用）</div>
+            <h3 id="draftTitle">-</h3>
+            <p class="muted" id="draftSummary">-</p>
+          </div>
+          <div class="coverage-badge" id="coverageBadge">-</div>
+        </div>
+        <p class="coverage-note" id="coverageNote"></p>
+
+        <div class="preview-columns">
+          <div>
+            <h4>编译后的追踪维度与权重</h4>
+            <div id="draftTopics" class="topic-list"></div>
+          </div>
+          <div>
+            <h4>四重验活信源清单（勾选启用）</h4>
+            <div id="draftSources" class="source-list"></div>
+          </div>
+        </div>
+
+        <div class="draft-footer">
+          <button class="btn btn-ghost" id="cancelDraftBtn" type="button">取消草稿（零残留清除）</button>
+          <button class="btn btn-primary btn-lg" id="activateDraftBtn" type="button">确认激活我的专属雷达</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Authenticated Workspace: Active Radars + Personalized Feed + Evolution Suggestions -->
+    <section class="panel" id="workspaceSection" hidden>
+      <div class="panel-header">
+        <div>
+          <h2>我的专属情报雷达</h2>
+          <div class="radar-tabs" id="radarTabs"></div>
+        </div>
+        <div class="hero-cta-row">
+          <label class="muted inline-check-label">
+            <input type="checkbox" id="trendLocalOnlyInput" />
+            仅本地研判（档案不发模型）
+          </label>
+          <button class="btn btn-primary btn-sm" id="synthesizeTrendsBtn" type="button">结合我的背景生成趋势研判</button>
+          <button class="btn btn-ghost btn-sm" id="refreshFeedBtn" type="button">重算个性化排序</button>
+        </div>
+      </div>
+
+      <!-- Personalized Trend Synthesis Panel (Directly visible at top of workspace: Overall Judgment + Trends × User's Personal Context) -->
+      <div id="trendsPanel" class="trends-panel" hidden>
+        <div class="trends-header">
+          <div>
+            <div class="step-tag">总体判断与核心趋势 · 结合你关注的方向与正在做的事</div>
+            <h3 id="trendHeadline">-</h3>
+            <p class="muted" id="trendExecBrief">-</p>
+          </div>
+          <span class="pill pill-ok" id="trendModeBadge">-</span>
+        </div>
+        <div id="trendOverallBox" class="trend-overall-box" hidden>
+          <p id="trendOverallJudgment" class="trend-overall-text"></p>
+          <p id="trendOverallRecommendation" class="trend-overall-rec"></p>
+        </div>
+        <div id="trendsGrid" class="trends-grid"></div>
+      </div>
+      <div class="muted mb-sm" id="trendStatusMsg"></div>
+
+      <!-- Platform-Universal Daily / Weekly Briefing Subscription & Reader -->
+      <div id="briefingsSection" class="briefings-panel">
+        <div class="briefings-head">
+          <div>
+            <h3>严格时间窗日报 / 周报订阅与阅读台</h3>
+            <p class="muted">仅聚合窗口内已验证实时一手源（禁用旧闻/样板回填），自动执行事实引用与数值核验。</p>
+          </div>
+          <div class="hero-cta-row">
+            <button class="btn btn-primary btn-sm" id="genDailyBriefBtn" type="button">立即生成日报</button>
+            <button class="btn btn-accent-outline btn-sm" id="genWeeklyBriefBtn" type="button">立即生成周报</button>
+          </div>
+        </div>
+
+        <div class="schedule-bar">
+          <label class="sched-toggle">
+            <input type="checkbox" id="schedDailyEnabled" />
+            <span>每日定时日报</span>
+          </label>
+          <select id="schedDailyHour" class="sched-select" aria-label="日报发送时间">
+            <option value="7">07:00</option>
+            <option value="8" selected>08:00</option>
+            <option value="9">09:00</option>
+            <option value="18">18:00</option>
+            <option value="20">20:00</option>
+            <option value="21">21:00</option>
+          </select>
+
+          <label class="sched-toggle">
+            <input type="checkbox" id="schedWeeklyEnabled" />
+            <span>每周定时周报</span>
+          </label>
+          <select id="schedWeeklyDay" class="sched-select" aria-label="周报星期">
+            <option value="0">周一</option>
+            <option value="4">周五</option>
+            <option value="5">周六</option>
+            <option value="6" selected>周日</option>
+          </select>
+          <select id="schedWeeklyHour" class="sched-select" aria-label="周报时间">
+            <option value="8">08:00</option>
+            <option value="18">18:00</option>
+            <option value="20" selected>20:00</option>
+            <option value="21">21:00</option>
+          </select>
+
+          <select id="schedTimezone" class="sched-select" aria-label="时区">
+            <option value="Asia/Shanghai" selected>Asia/Shanghai (北京时间)</option>
+            <option value="America/New_York">America/New_York (美东)</option>
+            <option value="Europe/London">Europe/London (伦敦)</option>
+            <option value="UTC">UTC</option>
+          </select>
+
+          <label class="sched-toggle">
+            <input type="checkbox" id="schedUseLlm" checked />
+            <span>启用 AI 综合（关闭则仅确定性聚合）</span>
+          </label>
+
+          <button class="btn btn-ghost btn-sm" id="saveBriefScheduleBtn" type="button">保存定时订阅</button>
+          <span class="muted" id="briefStatusMsg"></span>
+        </div>
+
+        <div id="briefingHistoryBar" class="briefing-history-bar"></div>
+
+        <article id="briefingReader" class="briefing-reader" hidden>
+          <div class="briefing-reader-top">
+            <div>
+              <h4 id="briefReaderTitle">-</h4>
+              <div class="muted" id="briefReaderMeta">-</div>
+            </div>
+            <div class="hero-cta-row">
+              <span class="pill pill-ok" id="briefReaderAudit">-</span>
+              <button class="btn btn-ghost btn-sm" id="exportBriefMdBtn" type="button">下载 Markdown</button>
+              <button class="btn btn-ghost btn-sm" id="printBriefBtn" type="button">打印 / 存为 PDF</button>
+            </div>
+          </div>
+          <div id="briefReaderBody" class="briefing-reader-body"></div>
+        </article>
+      </div>
+
+      <!-- Phase 2C-1: Domestic Futures Multi-Horizon Strength & Automated Delivery Self-Service Panel -->
+      <div id="marketAutomationSection" hidden></div>
+
+      <div id="suggestionsBox" class="suggestions-box" hidden></div>
+      <div id="personalFeed" class="feed-grid"></div>
+    </section>
+
+    <!-- Optional Collapsible Settings: Personal Context Profile -->
+    <section class="panel" id="contextProfileSection" hidden>
+      <div class="panel-header panel-collapsible-header is-collapsed" id="contextProfileHeader">
+        <div>
+          <h2>我的个人档案（可选 · 用于定制趋势研判）</h2>
+          <p class="muted">受 PostgreSQL 行级隔离保护、绝不对外公开；点击「AI 深度趋势研判」时可结合你的业务背景给出针对性建议。</p>
+        </div>
+        <div class="panel-header-actions">
+          <span class="pill pill-muted" id="ctxProfileBadge">尚未填写</span>
+          <button class="btn btn-ghost btn-sm" id="toggleContextProfileBtn" type="button" aria-expanded="false" aria-controls="contextProfileBody">展开填写</button>
+        </div>
+      </div>
+
+      <div id="contextProfileBody" hidden>
+        <div class="ctx-doc-dropzone" id="ctxDocDropzone">
+          <div class="ctx-doc-drop-top">
+            <span class="ctx-doc-drop-title">方式一：上传个人文档，AI 自动填入下方档案表格</span>
+            <button class="btn btn-accent-outline btn-sm" id="ctxDocPickBtn" type="button">上传文档自动填表</button>
+          </div>
+          <p class="ctx-doc-drop-hint">支持拖拽或选择 .md / .txt / .pdf / .docx / .json / .csv（≤ 2 MB）。仅在内存解析并填入表单（不做持久化文件存储；开启 AI 提取时文本会发送至你配置的模型网关），也可勾选下方仅本地规则解析或直接手填。</p>
+          <label class="inline-check-label ctx-doc-local-opt">
+            <input type="checkbox" id="ctxDocLocalOnlyInput" />
+            <span>仅本地规则解析（不将文档文本发送至模型网关）</span>
+          </label>
+          <input class="ctx-doc-file-input" id="ctxDocFileInput" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.json,.yaml,.yml,.csv,.tsv,.html,.htm,.rst,.org" aria-label="上传个人文档自动填入档案表格" />
+          <p class="ctx-doc-status" id="ctxDocStatus"></p>
+        </div>
+        <div class="context-form-grid">
+          <div class="form-col">
+            <label class="field-label" for="ctxRoleInput">你的身份 / 角色</label>
+            <input id="ctxRoleInput" type="text" placeholder="例：AI 基础设施创业者 / 独立出海 SaaS 开发者 / 科技投研" />
+          </div>
+          <div class="form-col">
+            <label class="field-label" for="ctxEntitiesInput">你核心关注的技术栈、竞品或公司（逗号分隔）</label>
+            <input id="ctxEntitiesInput" type="text" placeholder="例：OpenAI, Anthropic, DeepSeek, Coding Agent, MCP, vLLM" />
+          </div>
+          <div class="form-col">
+            <label class="field-label" for="ctxProjectsInput">你当前正在做的项目 / 业务</label>
+            <textarea id="ctxProjectsInput" rows="2" placeholder="例：正在做多模型 API 网关与桌面端接入助手，重点打磨稳定性、低延迟和多客户端适配"></textarea>
+          </div>
+          <div class="form-col">
+            <label class="field-label" for="ctxGoalsInput">你当前最关心的目标或要做的决策</label>
+            <textarea id="ctxGoalsInput" rows="2" placeholder="例：评估新模型上线优先级、监控大厂降价对毛利的影响、发现高潜力开源 Agent 项目"></textarea>
+          </div>
+          <div class="form-col context-full">
+            <label class="field-label" for="ctxRisksInput">你的边界 / 风险红线 / 约束条件（可选）</label>
+            <input id="ctxRisksInput" type="text" placeholder="例：严守合规与账号风控、不碰纯概念炒作、重视单位经济模型与现金流" />
+          </div>
+        </div>
+
+        <div class="wizard-actions">
+          <button class="btn btn-accent-outline" id="saveContextProfileBtn" type="button">保存我的个人档案</button>
+          <span class="muted" id="ctxStatusMsg"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Optional Collapsible Settings: Per-Tenant LLM Gateway (Zero-Config Managed Default, Optional Own Key / BYOK) -->
+    <section class="panel" id="llmGatewaySection" hidden>
+      <div class="panel-header panel-collapsible-header is-collapsed" id="llmGatewayHeader">
+        <div>
+          <h2>模型网关设置（可选 · 默认免填 Key）</h2>
+          <p class="muted" id="llmGatewaySummary">无需充值或填写 API Key，即可创建专属雷达。</p>
+        </div>
+        <div class="panel-header-actions">
+          <span class="pill pill-muted" id="llmModeBadge">AURELIS 平台体验额度</span>
+          <button class="btn btn-ghost btn-sm" id="toggleLlmSettingsBtn" type="button" aria-expanded="false" aria-controls="llmGatewayBody">修改配置</button>
+        </div>
+      </div>
+
+      <div id="llmGatewayBody" hidden>
+        <div class="gateway-modes" id="llmModeTabs">
+          <button type="button" class="pack-card active" data-mode="aurelis_managed">
+            <div class="pack-name">AURELIS 平台体验额度（免填 Key）</div>
+            <div class="pack-desc">无需充值或填写 API Key，即可创建专属雷达</div>
+          </button>
+          <button type="button" class="pack-card" data-mode="aurelis_user_key">
+            <div class="pack-name">我的 AURELIS API Key</div>
+            <div class="pack-desc">接入你的 AURELIS 余额与模型池，模型与费率以平台为准</div>
+          </button>
+          <button type="button" class="pack-card" data-mode="custom_byok">
+            <div class="pack-name">自带第三方 / 私有 API 网关（BYOK）</div>
+            <div class="pack-desc">支持任意 OpenAI 兼容 HTTPS 网关（TokenPlus / OpenAI / DeepSeek / OpenRouter / 自建中转）</div>
+          </button>
+        </div>
+
+        <div class="gateway-notice-box" id="llmManagedNotice">
+          <div id="llmManagedNoticeText">无需充值或填写 API Key，即可创建专属雷达。如后续希望使用自己的模型配额或第三方网关，可随时切换到右侧模式。</div>
+          <button class="btn btn-primary btn-sm" id="managedGoWizardBtn" type="button" hidden>去创建专属雷达 →</button>
+        </div>
+
+        <div class="gateway-warn-box" id="llmManagedSwitchWarn" hidden>
+          <div id="llmManagedSwitchWarnText">注意：切换并保存为平台托管模式将清除你当前已加密保存的自有 API Key。</div>
+          <label class="confirm-clear-label">
+            <input type="checkbox" id="confirmClearSavedKey" />
+            <span>我已知晓并确认清除当前已保存的自有 API Key</span>
+          </label>
+        </div>
+
+        <div class="gateway-notice-box" id="llmByokNotice" hidden>
+          当前为自带第三方/私有网关模式，请在下方填写对应目标网关的 Base URL（多数 OpenAI 兼容网关须以 <code>/v1</code> 结尾，如 <code>https://api.tokenplus.cn/v1</code>）、模型名称与 API Key。你的 Key 将经 AES-256-GCM 租户绑定加密保存。
+        </div>
+
+        <div class="gateway-portal-bar" id="aurelisPortalBar" hidden>
+          <div class="gateway-portal-copy">
+            <strong>没有 AURELIS 余额或 API Key？前往 <a class="inline-accent-link" id="aurelisHomeLink" href="https://aurelisapi.com/" target="_blank" rel="noopener noreferrer">AURELIS 平台（aurelisapi.com）↗</a></strong>
+            <div class="muted" id="aurelisPortalDesc">先去 AURELIS 钱包充值 Token 或创建 API Key，再填回下方「API Key」保存即可；可用模型与费率以 AURELIS 平台为准。</div>
+          </div>
+          <div class="gateway-portal-actions">
+            <a class="btn btn-secondary btn-sm" id="aurelisTopupLink" href="https://aurelisapi.com/wallet" target="_blank" rel="noopener noreferrer">前往 AURELIS 充值 Token ↗</a>
+            <a class="btn btn-ghost btn-sm" id="aurelisKeysLink" href="https://aurelisapi.com/keys" target="_blank" rel="noopener noreferrer">获取 / 管理 API Key ↗</a>
+            <a class="btn btn-ghost btn-sm" id="aurelisPricingLink" href="https://aurelisapi.com/pricing" target="_blank" rel="noopener noreferrer">查看模型与费率 ↗</a>
+          </div>
+        </div>
+
+        <div class="gateway-form" id="llmGatewayForm" hidden>
+          <div class="form-col" id="llmBaseUrlWrap">
+            <div class="field-label-row">
+              <label class="field-label" for="llmBaseUrlInput">网关 Base URL（仅限 HTTPS 公网地址，通常以 /v1 结尾）</label>
+              <a class="field-inline-link" id="llmBaseUrlPortalLink" href="https://aurelisapi.com/dashboard" target="_blank" rel="noopener noreferrer">AURELIS 控制台 ↗</a>
+            </div>
+            <input id="llmBaseUrlInput" type="text" value="https://aurelisapi.com/v1" placeholder="https://aurelisapi.com/v1" autocomplete="off" readonly />
+          </div>
+          <div class="form-col">
+            <div class="field-label-row">
+              <label class="field-label" for="llmModelInput">模型名称（Model）</label>
+              <a class="field-inline-link" id="llmModelPricingLink" href="https://aurelisapi.com/pricing" target="_blank" rel="noopener noreferrer">查看可用模型 ↗</a>
+            </div>
+            <input id="llmModelInput" type="text" placeholder="minimax/m4" autocomplete="off" />
+          </div>
+          <div class="form-col" id="llmApiKeyWrap" hidden>
+            <div class="field-label-row">
+              <label class="field-label" for="llmApiKeyInput">API Key <span id="llmKeyMaskedHint" class="muted"></span></label>
+              <span class="field-inline-links" id="llmApiKeyAurelisLinks" hidden>
+                <a class="field-inline-link" href="https://aurelisapi.com/keys" target="_blank" rel="noopener noreferrer">去创建 Key ↗</a>
+                <span class="muted">·</span>
+                <a class="field-inline-link" href="https://aurelisapi.com/wallet" target="_blank" rel="noopener noreferrer">去充值 Token ↗</a>
+              </span>
+            </div>
+            <input id="llmApiKeyInput" type="password" placeholder="留空表示保持当前已加密保存的 Key（更换网关地址时需重填）" autocomplete="new-password" />
+          </div>
+        </div>
+
+        <div class="wizard-actions" id="llmGatewayActions" hidden>
+          <button class="btn btn-ghost" id="testLlmBtn" type="button">一键测试网关连通性</button>
+          <button class="btn btn-accent-outline" id="saveLlmBtn" type="button">保存模型网关配置</button>
+          <button class="btn btn-primary btn-sm" id="postSaveGoWizardBtn" type="button" hidden>下一步：创建专属雷达 →</button>
+          <span class="muted" id="llmStatusMsg"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Public Read-Only Showcase: AI Frontier Sample Radar -->
+    <section class="panel" id="showcaseSection">
+      <div class="panel-header">
+        <div>
+          <h2 id="showcaseTitle">AI 最前沿与 Coding Agent · 公开样板雷达</h2>
+          <p class="muted" id="showcaseSubtitle">这是站长定制的「AI 最前沿」运行样板。登录后可按你的任意方向自动生成独立专属雷达。</p>
+        </div>
+        <button class="btn btn-primary btn-sm" id="showcaseStartRadarBtn" type="button" hidden>立即打造我的专属雷达</button>
+      </div>
+      <div id="showcaseSynthesisBox" class="trends-panel" hidden></div>
+      <div id="showcaseFeed" class="feed-grid"></div>
+    </section>
+  </main>
+
+  <script src="/intel/static/intel_market.js?v=20261230g"></script>
+  <script src="/intel/static/intel.js?v=20261231b"></script>
+</body>
+</html>

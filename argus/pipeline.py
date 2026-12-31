@@ -20,15 +20,24 @@ import feedparser
 
 from .config import Settings, SourceConfig
 from .delivery import (
+    NTFY_HIDDEN_MARK,
     DispatchStats,
     OutboxDispatcher,
     channel_status_summary,
     export_obsidian_brief,
+    ntfy_display_url,
+    ntfy_origin,
     render_item,
     send_test_notification_async,
     validate_apprise_urls_async,
 )
-from .horizon_adapter import fetch_all_sources_with_metrics_async, fetch_source_with_diagnostics
+from .horizon_adapter import (
+    fetch_all_sources_with_metrics_async,
+    fetch_source_with_diagnostics,
+    github_commits_atom_url,
+    github_releases_atom_url,
+    parse_github_repo_and_branch,
+)
 from .hunter import HunterReport, run_hunter
 from .i18n import (
     normalize_language,
@@ -48,6 +57,8 @@ from .intelligence import (
     compute_bilingual_event_match_score,
     explain_score_breakdown,
     find_related_items,
+    find_tracked_commit_items_for_release,
+    find_tracked_commits_for_release,
     generate_period_report,
     is_near_duplicate,
     pre_score_item,
@@ -120,6 +131,8 @@ class Pipeline:
             provider=settings.delivery.llm_provider,
             agy_model=settings.delivery.agy_model,
             agy_fallback_to_aurelis=settings.delivery.agy_fallback_to_aurelis,
+            agu_strategy=settings.delivery.agu_strategy,
+            agu_exclude_accounts=settings.delivery.agu_exclude_accounts,
         )
         self.dispatcher = OutboxDispatcher(
             self.store,
@@ -131,26 +144,21 @@ class Pipeline:
         self.shortcut_token_path = self.settings.db_path.parent / "secrets" / "mobile_shortcut.token"
 
     def _reserve_llm_request_slot(self) -> bool:
-        """Per-actual-request atomic SQLite budget gate strictly bounded by global daily_llm_call_cap."""
-        global_cap = int(getattr(self.settings.delivery, "daily_llm_call_cap", 0) or 0)
+        """Record each actual LLM request unconditionally (daily call cap removed) without blocking."""
         ctx_cfg = _LLM_BUDGET_CAP_CTX.get()
-        if ctx_cfg is not None:
-            ctx_cap, is_bf = ctx_cfg
-            if global_cap > 0 and ctx_cap > 0:
-                eff_cap = min(ctx_cap, global_cap)
-            elif global_cap > 0:
-                eff_cap = global_cap
-            else:
-                eff_cap = ctx_cap
-        else:
-            eff_cap = global_cap
-            is_bf = False
-        if eff_cap <= 0:
-            return True
-        ok = self.store.reserve_llm_call(daily_call_cap=eff_cap, is_backfill=is_bf)
-        if ok:
+        is_bf = bool(ctx_cfg[1]) if ctx_cfg is not None else False
+        try:
+            self.store.record_llm_usage(
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                is_backfill=is_bf,
+                count_call=True,
+            )
             _LLM_USAGE_RESERVED_CTX.set(True)
-        return ok
+        except Exception as exc:
+            logger.warning("Failed to pre-record LLM call count in SQLite: %s", redact_secrets(str(exc))[:200])
+        return True
 
     def _on_llm_usage(
         self,
@@ -194,11 +202,66 @@ class Pipeline:
         self.profile = profile
         return profile
 
+    @staticmethod
+    def _resolve_repo_stream(
+        kind: str, repo: str = "", url: str = "", branch: str = ""
+    ) -> tuple[tuple[str, str, str] | None, str, str, str]:
+        """Resolve canonical (stream_key, normalized_repo, normalized_branch, canonical_url) for GitHub sources.
+
+        Repository slug (`owner/repo`) is case-insensitive on GitHub, whereas Git branch names are
+        case-sensitive (`Feature/X` != `feature/x`) and are preserved verbatim.
+        """
+        k = (kind or "").strip().lower()
+        if k in {"horizon_github_commit", "github_commit", "github_commits", "github-commits"}:
+            try:
+                p_repo, p_branch = parse_github_repo_and_branch(repo=repo, url=url, branch=branch)
+                canon_atom = github_commits_atom_url(p_repo.lower(), p_branch).rstrip("/")
+                return (
+                    ("horizon_github_commit", p_repo.lower(), p_branch),
+                    p_repo,
+                    p_branch,
+                    canon_atom,
+                )
+            except (ValueError, SecurityError):
+                return (
+                    (("horizon_github_commit", repo.strip().lower(), branch.strip()) if repo.strip() else None),
+                    repo.strip(),
+                    branch.strip(),
+                    url.strip().rstrip("/"),
+                )
+        if k in {"horizon_github_release", "github_release", "github-releases", "github"}:
+            try:
+                p_repo, _ = parse_github_repo_and_branch(repo=repo, url=url)
+                return (
+                    ("horizon_github_release", p_repo.lower(), ""),
+                    p_repo,
+                    "",
+                    github_releases_atom_url(p_repo.lower()).rstrip("/"),
+                )
+            except (ValueError, SecurityError):
+                return (
+                    (("horizon_github_release", repo.strip().lower(), "") if repo.strip() else None),
+                    repo.strip(),
+                    "",
+                    url.strip().rstrip("/").lower(),
+                )
+        if repo.strip() and k not in {"horizon_telegram", "telegram"}:
+            return ((k, repo.strip().lower(), branch.strip()), repo.strip(), branch.strip(), url.strip().rstrip("/").lower())
+        return None, repo.strip(), branch.strip(), url.strip().rstrip("/").lower()
+
     def active_sources(self) -> list[SourceConfig]:
         """Merge static configured Radar sources with verified dynamically promoted/manual sources."""
         merged = list(self.settings.sources)
-        seen_urls = {s.url.strip().rstrip("/").lower() for s in merged if s.url}
-        seen_repos = {s.repo.strip().lower() for s in merged if s.repo}
+        seen_urls: set[str] = set()
+        seen_repo_streams: set[tuple[str, str, str]] = set()
+        for s in merged:
+            s_key, _, _, canon_url = self._resolve_repo_stream(s.kind, s.repo, s.url, s.branch)
+            if s_key is not None:
+                seen_repo_streams.add(s_key)
+                if canon_url:
+                    seen_urls.add(canon_url)
+            elif s.url:
+                seen_urls.add(s.url.strip().rstrip("/").lower())
         seen_channels = {s.channel.strip().lstrip("@").lower() for s in merged if s.channel}
         for ds in self.store.list_dynamic_sources(status="active"):
             kind = str(ds.get("kind") or "").lower()
@@ -211,16 +274,19 @@ class Pipeline:
                 channel = repo.lstrip("@") if repo else url.rstrip("/").rsplit("/", 1)[-1].lstrip("@")
                 if channel.lower() in seen_channels:
                     continue
-            if repo and kind not in {"horizon_telegram", "telegram"} and repo.lower() in seen_repos:
-                continue
-            if url and url.rstrip("/").lower() in seen_urls:
+            stream_key, norm_repo, branch, canon_url = self._resolve_repo_stream(kind, repo, url, "")
+            if stream_key is not None:
+                if stream_key in seen_repo_streams or (canon_url and canon_url in seen_urls):
+                    continue
+            elif url and url.rstrip("/").lower() in seen_urls:
                 continue
             merged.append(
                 SourceConfig(
                     kind=kind,
-                    name=str(ds.get("name") or repo or channel or url),
+                    name=str(ds.get("name") or norm_repo or channel or url),
                     url=url,
-                    repo="" if channel else repo,
+                    repo="" if channel else norm_repo,
+                    branch=branch,
                     channel=channel,
                     enabled=True,
                     max_items=6,
@@ -230,9 +296,11 @@ class Pipeline:
             )
             if channel:
                 seen_channels.add(channel.lower())
-            elif repo:
-                seen_repos.add(repo.lower())
-            if url:
+            elif stream_key is not None:
+                seen_repo_streams.add(stream_key)
+                if canon_url:
+                    seen_urls.add(canon_url)
+            elif url:
                 seen_urls.add(url.rstrip("/").lower())
         return merged
 
@@ -310,16 +378,45 @@ class Pipeline:
                 if resp.status_code == 200:
                     meta = resp.json()
                     stars = int(meta.get("stargazers_count") or 0)
-                    verification_msg = f"已校验 GitHub 仓库 {repo}（★{stars}），已接入低限流公开 Releases Atom 采集器"
+                    verification_msg = f"已校验 GitHub 仓库 {repo}（★{stars}），已接入低限流公开 Releases Atom 采集器（发版后提醒可升级）"
                 elif resp.status_code == 403:
                     # Unauthenticated GitHub API rate-limit — verify public releases.atom feed directly
                     async with create_safe_async_client(timeout=min(15.0, self.settings.request_timeout_seconds)) as client:
                         r_atom = await safe_async_request(client, "GET", f"https://github.com/{repo}/releases.atom")
                     if r_atom.status_code >= 400:
                         raise RuntimeError(f"GitHub 仓库验证失败: HTTP {r_atom.status_code}")
-                    verification_msg = f"已校验公开仓库 Releases Atom 源 https://github.com/{repo}/releases.atom"
+                    verification_msg = f"已校验公开仓库 Releases Atom 源 https://github.com/{repo}/releases.atom（发版后提醒可升级）"
                 else:
                     raise RuntimeError(f"GitHub 仓库不可访问: HTTP {resp.status_code}")
+
+            elif raw_kind in {"horizon_github_commit", "github_commit", "github_commits", "github-commits"}:
+                normalized_kind = "horizon_github_commit"
+                repo, branch = parse_github_repo_and_branch(url=url)
+                atom_url = github_commits_atom_url(repo, branch)
+                url = atom_url
+                async with create_safe_async_client(timeout=min(15.0, self.settings.request_timeout_seconds)) as client:
+                    r_atom = await safe_async_request(
+                        client,
+                        "GET",
+                        atom_url,
+                        headers={"Accept": "application/atom+xml, application/xml, text/xml, */*"},
+                    )
+                if r_atom.status_code >= 400:
+                    raise RuntimeError(f"GitHub 提交记录源不可访问: HTTP {r_atom.status_code}")
+                ctype = str((r_atom.headers or {}).get("content-type", "")).split(";", 1)[0].strip().lower()
+                raw_bytes = r_atom.content or b""
+                head_probe = raw_bytes[:512].lstrip().lower()
+                if (ctype and ctype not in {"application/atom+xml", "application/xml", "text/xml", "application/rss+xml"} and not ctype.endswith("+xml")) or head_probe.startswith((b"<!doctype html", b"<html")):
+                    raise RuntimeError("返回内容不是有效的 GitHub Commits Atom 订阅源")
+                parsed_feed = feedparser.parse(raw_bytes)
+                if getattr(parsed_feed, "bozo", False) or not str(getattr(parsed_feed, "version", "") or "").lower().startswith("atom"):
+                    raise RuntimeError("GitHub Commits Atom XML 格式异常")
+                entries = list(parsed_feed.entries or [])
+                branch_desc = f"分支 {branch}" if branch else "默认主分支"
+                verification_msg = (
+                    f"已校验 GitHub 提交记录源 {repo}（{branch_desc}，{len(entries)} 条近期提交），"
+                    "仅追踪修复进展「修没修」，不触发 P0 升级急推"
+                )
 
             elif raw_kind in {"horizon_rss", "rss", "atom", "feed", "youtube_atom"}:
                 normalized_kind = "horizon_rss"
@@ -417,7 +514,11 @@ class Pipeline:
 
     async def _enrich_thin_content_async(self, item: Item) -> None:
         """SSRF-safe on-demand full-text fetch for thin RSS/blog items before LLM analysis."""
-        if len(item.content or "") >= 400 or not item.url or item.source_type in {"webpage_watch", "horizon_github_release"}:
+        if (
+            len(item.content or "") >= 400
+            or not item.url
+            or item.source_type in {"webpage_watch", "horizon_github_release", "horizon_github_commit"}
+        ):
             return
         try:
             _, host, port = validate_http_url_syntax(item.url, allow_localhost_ports=None)
@@ -433,6 +534,28 @@ class Pipeline:
         except Exception:
             pass
 
+    @staticmethod
+    def _attach_release_tracked_commits(item: Item, recent: list[Item]) -> list[Item]:
+        """Link same-repo tracked commits onto a Release item and return auxiliary commit Items for LLM cross-check."""
+        if item.source_type != "horizon_github_release":
+            return []
+        tracked_meta = find_tracked_commits_for_release(item, recent, max_commits=8)
+        if tracked_meta:
+            item.metadata["tracked_commits_since_prev_release"] = tracked_meta
+        return find_tracked_commit_items_for_release(item, recent, max_commits=3)
+
+    @staticmethod
+    def _merge_related_items(primary: list[Item], extra: list[Item], *, limit: int = 3) -> list[Item]:
+        out: list[Item] = []
+        seen: set[str] = set()
+        for it in list(extra) + list(primary):
+            if it.item_id not in seen:
+                out.append(it)
+                seen.add(it.item_id)
+            if len(out) >= limit:
+                break
+        return out
+
     async def analyze_single_item_async(self, item_id: str, *, lang: str | None = None) -> Item:
         """On-demand 1-click Aurelis LLM bilingual analysis for any stored item."""
         eff_lang = normalize_language(lang or self.settings.delivery.language)
@@ -442,12 +565,13 @@ class Pipeline:
         old_cluster_id = item.cluster_id
         self.reload_profile()
         await self._enrich_thin_content_async(item)
+        recent = self.store.recent_items(limit=240)
+        tracked_commit_items = self._attach_release_tracked_commits(item, recent)
         pre_score, matched = pre_score_item(item, self.profile, self.store)
         item.score = pre_score
         item.tags = list(dict.fromkeys(list(item.tags) + matched))[:10]
         item.metadata.pop("evidence_sources", None)
-        recent = self.store.recent_items(limit=120)
-        related = find_related_items(item, recent)
+        related = self._merge_related_items(find_related_items(item, recent), tracked_commit_items)
         prof_summary = profile_summary_text(self.profile, lang=eff_lang)
         if not self.llm.enabled:
             raise LLMError(
@@ -501,7 +625,16 @@ class Pipeline:
 
         if norm_kind in {"horizon_github_release", "github_release", "github"}:
             norm_kind = "horizon_github_release"
-            url = raw_target if raw_target.startswith(("http://", "https://")) else f"https://github.com/{raw_target.strip('/')}"
+            repo, _ = parse_github_repo_and_branch(repo=raw_target)
+            url = f"https://github.com/{repo}"
+            if not clean_name:
+                clean_name = f"{repo} Releases"
+        elif norm_kind in {"horizon_github_commit", "github_commit", "github_commits", "github-commits"}:
+            norm_kind = "horizon_github_commit"
+            repo, branch = parse_github_repo_and_branch(repo=raw_target)
+            url = github_commits_atom_url(repo, branch)
+            if not clean_name:
+                clean_name = f"{repo} Commits" + (f" ({branch})" if branch else "")
         elif norm_kind in {"horizon_telegram", "telegram"}:
             norm_kind = "horizon_telegram"
             ch = raw_target.rstrip("/").rsplit("/", 1)[-1].lstrip("@").strip()
@@ -646,17 +779,18 @@ class Pipeline:
                     self.store.update_item(dup)
                 continue
 
+            self._attach_release_tracked_commits(item, recent)
             pre_score, matched_topics = pre_score_item(item, self.profile, self.store)
             item.score = pre_score
             item.tags = list(dict.fromkeys(list(item.tags) + matched_topics))[:10]
             scored_new.append(item)
             recent.append(item)
 
-        # Prioritize highest-value items for Stage-1 Aurelis LLM structured analysis
+        # Prioritize highest-value items for Stage-1 LLM structured analysis
         scored_new.sort(key=lambda x: -x.score)
         prof_summary = profile_summary_text(self.profile, lang=eff_lang)
-        llm_budget = self.settings.llm_max_items_per_run
-        daily_cap = int(getattr(self.settings.delivery, "daily_llm_call_cap", 120) or 0)
+        llm_budget = int(self.settings.llm_max_items_per_run)
+        unlimited_llm = llm_budget <= 0
         llm_used = 0
 
         for item in scored_new:
@@ -664,17 +798,12 @@ class Pipeline:
             use_llm = (
                 self.llm.enabled
                 and not is_baseline
-                and llm_used < llm_budget
-                and item.score >= self.settings.delivery.p2_threshold
+                and (unlimited_llm or (llm_used < llm_budget and item.score >= self.settings.delivery.p2_threshold))
             )
-            daily_cap_hit = False
-            if use_llm and daily_cap > 0:
-                if int(self.store.get_llm_usage_today().get("calls") or 0) >= daily_cap:
-                    use_llm = False
-                    daily_cap_hit = True
             if use_llm:
-                related = find_related_items(item, recent)
-                cap_tok = _LLM_BUDGET_CAP_CTX.set((daily_cap, False))
+                tracked_commit_items = self._attach_release_tracked_commits(item, recent)
+                related = self._merge_related_items(find_related_items(item, recent), tracked_commit_items)
+                cap_tok = _LLM_BUDGET_CAP_CTX.set((0, False))
                 res_tok = _LLM_USAGE_RESERVED_CTX.set(False)
                 try:
                     ctx_copy = contextvars.copy_context()
@@ -689,10 +818,8 @@ class Pipeline:
                     report.analyzed_llm += 1
                     llm_used += 1
                 except LLMError as exc:
-                    if "budget cap reached" in str(exc).lower():
-                        daily_cap_hit = True
                     report.errors.append(f"llm({item.item_id[:8]}): {redact_secrets(str(exc))}")
-                    analysis = self.llm.fallback_analysis(item, reason=str(exc), lang=eff_lang)
+                    analysis = self.llm.fallback_analysis(item, reason=f"LLM: {exc.category}", lang=eff_lang)
                     report.analyzed_fallback += 1
                 finally:
                     _LLM_USAGE_RESERVED_CTX.reset(res_tok)
@@ -702,21 +829,13 @@ class Pipeline:
                     reason = (
                         "Webpage baseline snapshot"
                         if is_baseline
-                        else (
-                            f"Daily LLM call cap ({daily_cap}) reached — queued for local fallback"
-                            if daily_cap_hit
-                            else ("Below analysis threshold or run LLM budget reached" if self.llm.enabled else "LLM disabled")
-                        )
+                        else ("Below analysis threshold or run LLM budget reached" if self.llm.enabled else "LLM disabled")
                     )
                 else:
                     reason = (
                         "网页初始基线快照"
                         if is_baseline
-                        else (
-                            f"已达今日 LLM 调用上限（{daily_cap} 次），已自动降级本机免费摘要"
-                            if daily_cap_hit
-                            else ("低于深度分析阈值或超出单轮 LLM 配额" if self.llm.enabled else "LLM 已关闭")
-                        )
+                        else ("低于深度分析阈值或超出单轮 LLM 配额" if self.llm.enabled else "LLM 已关闭")
                     )
                 analysis = self.llm.fallback_analysis(item, reason=reason, lang=eff_lang)
                 report.analyzed_fallback += 1
@@ -740,27 +859,27 @@ class Pipeline:
                     print(render_item(item, lang=eff_lang), flush=True)
                     print("-" * 60, flush=True)
 
-        # 4. Automatic LLM Backfill Queue: upgrade enriched cross-round duplicates and top fallback signals
-        #    using spare LLM budget so important official blog posts never stay stuck in English fallback.
-        if self.llm.enabled and llm_used < llm_budget:
-            spare = min(llm_budget - llm_used, 3)
+        # 4. Automatic LLM Backfill Queue: upgrade enriched cross-round duplicates and fallback signals
+        #    so important official blog posts and backlog items never stay stuck in fallback.
+        if self.llm.enabled and (unlimited_llm or llm_used < llm_budget):
+            spare = 20 if unlimited_llm else min(llm_budget - llm_used, 3)
+            bf_min_score = 0.0 if unlimited_llm else self.settings.delivery.p2_threshold
             backfill_pool = list(upgrade_existing)
             if len(backfill_pool) < spare:
                 seen_bf = {x.item_id for x in backfill_pool}
                 for cand in self.store.list_fallback_backfill_candidates(
                     limit=spare - len(backfill_pool),
-                    min_score=self.settings.delivery.p2_threshold,
+                    min_score=bf_min_score,
                 ):
                     if cand.item_id not in seen_bf:
                         backfill_pool.append(cand)
                         seen_bf.add(cand.item_id)
             for bf_item in backfill_pool[:spare]:
-                if daily_cap > 0 and int(self.store.get_llm_usage_today().get("calls") or 0) >= daily_cap:
-                    break
                 old_bf_cid = bf_item.cluster_id
                 await self._enrich_thin_content_async(bf_item)
-                related = find_related_items(bf_item, recent)
-                cap_tok = _LLM_BUDGET_CAP_CTX.set((daily_cap, True))
+                bf_tracked = self._attach_release_tracked_commits(bf_item, recent)
+                related = self._merge_related_items(find_related_items(bf_item, recent), bf_tracked)
+                cap_tok = _LLM_BUDGET_CAP_CTX.set((0, True))
                 res_tok = _LLM_USAGE_RESERVED_CTX.set(False)
                 try:
                     ctx_copy = contextvars.copy_context()
@@ -791,8 +910,6 @@ class Pipeline:
                     llm_used += 1
                 except LLMError as exc:
                     report.errors.append(f"backfill({bf_item.item_id[:8]}): {redact_secrets(str(exc))}")
-                    if "budget cap reached" in str(exc).lower():
-                        break
                 finally:
                     _LLM_USAGE_RESERVED_CTX.reset(res_tok)
                     _LLM_BUDGET_CAP_CTX.reset(cap_tok)
@@ -917,13 +1034,14 @@ class Pipeline:
             custom_query=custom_query,
         )
         prof_summary = profile_summary_text(self.profile, lang=eff_lang)
+        unlimited_llm = int(self.settings.llm_max_items_per_run) <= 0
         for idx, item in enumerate(hrep.discovered_items):
             if self.store.get_item(item.item_id) is not None:
                 continue
             pre_score, matched = pre_score_item(item, self.profile, self.store)
             item.score = pre_score
             item.tags = list(dict.fromkeys(list(item.tags) + matched))[:10]
-            if self.llm.enabled and idx < 3 and pre_score >= self.settings.delivery.p2_threshold:
+            if self.llm.enabled and (unlimited_llm or (idx < 3 and pre_score >= self.settings.delivery.p2_threshold)):
                 try:
                     analysis = await asyncio.to_thread(
                         self.llm.analyze_item,
@@ -932,7 +1050,7 @@ class Pipeline:
                         lang=eff_lang,
                     )
                 except LLMError as exc:
-                    analysis = self.llm.fallback_analysis(item, reason=str(exc), lang=eff_lang)
+                    analysis = self.llm.fallback_analysis(item, reason=f"LLM: {exc.category}", lang=eff_lang)
             else:
                 analysis = self.llm.fallback_analysis(
                     item,
@@ -1018,6 +1136,7 @@ class Pipeline:
             window_key=eff_window,
             timezone_name=self.settings.delivery.timezone,
             lang=eff_lang,
+            profile=self.reload_profile(),
         )
         delivered_channels: list[str] = []
         try:
@@ -1052,6 +1171,7 @@ class Pipeline:
             item_ids=built["item_ids"],
             delivered_channels=sorted(set(delivered_channels)),
             language=eff_lang,
+            overall_synthesis=built.get("overall_synthesis") or {},
         )
         if enqueue_delivery and self.settings.delivery.voice_enabled and saved_brief.get("item_ids"):
             try:
@@ -1088,6 +1208,8 @@ class Pipeline:
                             matched_lens_id = str(ln["lens_id"])
                         break
             else:
+                if it.source_type == "horizon_github_commit":
+                    continue
                 if tier_order.get(dims["priority_tier"], 0) >= min_rank:
                     matched.append(it)
 
@@ -1231,14 +1353,16 @@ class Pipeline:
     async def run_llm_backfill_async(
         self,
         *,
-        batch_size: int = 8,
-        daily_call_cap: int = 80,
+        batch_size: int = 20,
+        daily_call_cap: int = 0,
         lang: str | None = None,
     ) -> dict[str, Any]:
-        """Drain persistent fallback backlog with priority ordering, daily call/cost guard, and failure backoff."""
+        """Drain persistent fallback backlog with priority ordering and failure backoff (daily call cap removed)."""
+        del daily_call_cap  # Deprecated compatibility argument; daily call cap protection has been removed.
         eff_lang = normalize_language(lang or self.settings.delivery.language)
         self.reload_profile()
-        min_score = self.settings.delivery.p2_threshold
+        unlimited_llm = int(self.settings.llm_max_items_per_run) <= 0
+        min_score = 0.0 if unlimited_llm else self.settings.delivery.p2_threshold
         usage_before = self.store.get_llm_usage_today()
         if not self.llm.enabled:
             return {
@@ -1249,38 +1373,24 @@ class Pipeline:
                 "usage": usage_before,
                 "note": "LLM disabled" if eff_lang == "en" else "LLM 未启用",
             }
-        global_cap = int(getattr(self.settings.delivery, "daily_llm_call_cap", 0) or 0)
-        eff_daily_cap = min(int(daily_call_cap), global_cap) if global_cap > 0 else int(daily_call_cap)
-        remaining_budget = max(0, eff_daily_cap - int(usage_before.get("calls") or 0))
-        if remaining_budget <= 0:
-            return {
-                "upgraded": 0,
-                "failed": 0,
-                "cap_reached": True,
-                "remaining_backlog": self.store.count_fallback_backlog(min_score=min_score),
-                "usage": usage_before,
-            }
 
-        eff_batch = min(max(1, int(batch_size)), remaining_budget, 25)
+        eff_batch = min(max(1, int(batch_size)), 200 if unlimited_llm else 25)
         cands = self.store.list_fallback_backfill_candidates(limit=eff_batch, min_score=min_score)
         recent = self.store.recent_items(limit=240)
         prof_summary = profile_summary_text(self.profile, lang=eff_lang)
 
         upgraded = 0
         failed = 0
-        cap_reached = False
         errors: list[str] = []
         for item in cands:
-            if int(self.store.get_llm_usage_today().get("calls") or 0) >= eff_daily_cap:
-                cap_reached = True
-                break
             old_cid = item.cluster_id
             await self._enrich_thin_content_async(item)
+            bf_tracked = self._attach_release_tracked_commits(item, recent)
             pre_s, matched = pre_score_item(item, self.profile, self.store)
             item.score = max(float(item.score or 0.0), pre_s)
             item.tags = list(dict.fromkeys(list(item.tags) + matched))[:12]
-            related = find_related_items(item, recent)
-            cap_tok = _LLM_BUDGET_CAP_CTX.set((eff_daily_cap, True))
+            related = self._merge_related_items(find_related_items(item, recent), bf_tracked)
+            cap_tok = _LLM_BUDGET_CAP_CTX.set((0, True))
             res_tok = _LLM_USAGE_RESERVED_CTX.set(False)
             try:
                 ctx_copy = contextvars.copy_context()
@@ -1309,14 +1419,11 @@ class Pipeline:
                 )
                 upgraded += 1
             except LLMError as exc:
-                if "budget cap reached" in str(exc).lower():
-                    cap_reached = True
-                    break
                 failed += 1
                 err_s = redact_secrets(str(exc))[:240]
                 errors.append(f"{item.item_id[:8]}: {err_s}")
                 item.metadata["backfill_attempts"] = int(item.metadata.get("backfill_attempts") or 0) + 1
-                item.metadata["backfill_last_error"] = err_s
+                item.metadata["backfill_last_error"] = exc.category
                 self.store.update_item(item)
             finally:
                 _LLM_USAGE_RESERVED_CTX.reset(res_tok)
@@ -1332,7 +1439,7 @@ class Pipeline:
         return {
             "upgraded": upgraded,
             "failed": failed,
-            "cap_reached": cap_reached or (int(usage_after.get("calls") or 0) >= eff_daily_cap),
+            "cap_reached": False,
             "remaining_backlog": self.store.count_fallback_backlog(min_score=min_score),
             "usage": usage_after,
             "errors": errors[:8],
@@ -1359,15 +1466,18 @@ class Pipeline:
         merged_count = 0
         split_count = 0
         for it in items:
-            is_gh_repo = it.source_type in {"horizon_github_release", "github_trending"}
+            is_gh_repo = it.source_type in {"horizon_github_release", "horizon_github_commit", "github_trending"}
+            it_is_commit = it.source_type == "horizon_github_commit"
             it_repo = _extract_repo_slug(it) if is_gh_repo else ""
             it_text = _bilingual_event_text(it)
             best_sim = 0.0
             best_hub: Item | None = None
             for h_item, h_repo, h_text in hubs:
-                h_is_gh = h_item.source_type in {"horizon_github_release", "github_trending"}
+                h_is_gh = h_item.source_type in {"horizon_github_release", "horizon_github_commit", "github_trending"}
                 if is_gh_repo or h_is_gh:
                     if it_repo != h_repo or not it_repo:
+                        continue
+                    if it_is_commit != (h_item.source_type == "horizon_github_commit"):
                         continue
                 if not _within_event_window(it, h_item, max_hours=72.0):
                     continue
@@ -1385,7 +1495,12 @@ class Pipeline:
                 if not it.cluster_id or it.cluster_id in used_hub_cids:
                     old_shared = bool(it.cluster_id and it.cluster_id in used_hub_cids)
                     raw_ev = str((it.analysis or {}).get("event_key") or it.title[:80]).strip()
-                    uniq_ev = f"{it_repo}:{raw_ev}:{it.item_id[:8]}" if it_repo else f"{raw_ev}:{it.item_id[:8]}"
+                    if it_repo and it_is_commit:
+                        uniq_ev = f"{it_repo}:commit:{raw_ev}:{it.item_id[:8]}"
+                    elif it_repo:
+                        uniq_ev = f"{it_repo}:{raw_ev}:{it.item_id[:8]}"
+                    else:
+                        uniq_ev = f"{raw_ev}:{it.item_id[:8]}"
                     it.cluster_id = self.store.upsert_cluster(
                         event_key=uniq_ev,
                         title=str((it.analysis or {}).get("chinese_title") or it.title),
@@ -1670,12 +1785,15 @@ class Pipeline:
                 except Exception as exc:
                     self.store.finish_scheduler_window("hunter", window_key=date_key, ok=False, error=redact_secrets(str(exc)))
 
-        # 5. Hourly Persistent LLM Backfill Queue (drains fallback backlog within daily call cap)
-        if self.llm.enabled and self.store.count_fallback_backlog(min_score=pol.p2_threshold) > 0:
+        # 5. Hourly Persistent LLM Backfill Queue (drains fallback backlog without daily call cap)
+        bf_unlimited = int(self.settings.llm_max_items_per_run) <= 0
+        bf_min_score = 0.0 if bf_unlimited else pol.p2_threshold
+        bf_batch = 50 if bf_unlimited else 20
+        if self.llm.enabled and self.store.count_fallback_backlog(min_score=bf_min_score) > 0:
             bf_key = f"{date_key}-h{now_local.hour:02d}"
             if self.store.claim_scheduler_window("llm_backfill", bf_key):
                 try:
-                    bf_res = await self.run_llm_backfill_async(batch_size=8, daily_call_cap=80)
+                    bf_res = await self.run_llm_backfill_async(batch_size=bf_batch, daily_call_cap=0)
                     self.store.finish_scheduler_window(
                         "llm_backfill",
                         window_key=bf_key,
@@ -1720,6 +1838,7 @@ class Pipeline:
         *,
         policy_updates: dict[str, Any] | None = None,
         apprise_urls_text: str | None = None,
+        ntfy_auth: str | None = None,
         reddit_client_id: str | None = None,
         reddit_client_secret: str | None = None,
     ) -> dict[str, Any]:
@@ -1756,6 +1875,8 @@ class Pipeline:
             "llm_provider",
             "agy_model",
             "agy_fallback_to_aurelis",
+            "agu_strategy",
+            "agu_exclude_accounts",
         }
         prev_language = normalize_language(cur.get("language"))
         explicit_voice = bool(policy_updates and policy_updates.get("voice_name") is not None)
@@ -1765,7 +1886,8 @@ class Pipeline:
             wurl = str(policy_updates["webhook_url"]).strip()
             if wurl:
                 _, host, port = validate_http_url_syntax(wurl, allow_localhost_ports=self.dispatcher.allow_localhost_webhook_ports)
-                await resolve_and_validate_host(host, port, allow_localhost_ports=self.dispatcher.allow_localhost_webhook_ports)
+                if (host, port) not in (self.dispatcher.allow_localhost_webhook_ports or set()):
+                    await resolve_and_validate_host(host, port)
                 new_webhook_secret = wurl
             else:
                 new_webhook_secret = ""
@@ -1776,6 +1898,11 @@ class Pipeline:
                 continue
             if k == "ntfy_base_url":
                 nurl = str(v).strip()
+                # 设置页回传的是脱敏后的显示值；原样回传视为未修改，避免覆盖真实地址。
+                if nurl and nurl == ntfy_display_url(cur.get("ntfy_base_url")):
+                    continue
+                if NTFY_HIDDEN_MARK in nurl:
+                    raise ValueError("ntfy 地址中的 *** 是隐藏内容的占位符，修改时请填写完整地址")
                 if nurl:
                     parsed = urlsplit(nurl)
                     if parsed.username or parsed.password:
@@ -1784,7 +1911,8 @@ class Pipeline:
                     nport = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
                     allow_ntfy_local = {(nhost, nport)} if nhost in {"127.0.0.1", "localhost"} else None
                     _, host, port = validate_http_url_syntax(nurl, allow_localhost_ports=allow_ntfy_local)
-                    await resolve_and_validate_host(host, port, allow_localhost_ports=allow_ntfy_local)
+                    if (host, port) not in (allow_ntfy_local or set()):
+                        await resolve_and_validate_host(host, port)
                 cur[k] = nurl
             elif k in {"quiet_hours_start", "quiet_hours_end"}:
                 if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", str(v).strip()):
@@ -1823,6 +1951,15 @@ class Pipeline:
                 cur[k] = str(v).strip()[:80] or "gemini-4-hydrogen-low"
             elif k == "agy_fallback_to_aurelis":
                 cur[k] = bool(v)
+            elif k == "agu_strategy":
+                st = str(v).strip()
+                if st not in {"weekly_headroom", "concurrent_balance", "session_sticky", "sticky_priority", "manual_current"}:
+                    raise ValueError("agu_strategy 不合法")
+                cur[k] = st
+            elif k == "agu_exclude_accounts":
+                if not isinstance(v, list):
+                    raise ValueError("agu_exclude_accounts 必须为字符串列表")
+                cur[k] = [str(x).strip()[:64] for x in v if str(x).strip()][:16]
             else:
                 cur[k] = v
 
@@ -1837,17 +1974,35 @@ class Pipeline:
                 elif new_language == "zh-CN" and cur_title in {"", "Commander"}:
                     cur["voice_address_title"] = "指挥官"
 
+        # The ntfy token belongs to the address it was entered for and never follows an address change.
+        if ntfy_auth is not None:
+            ntfy_auth = ntfy_auth.strip()
+            if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in ntfy_auth):
+                raise ValueError("ntfy 令牌不能包含换行或控制字符")
+            if ntfy_auth and not ntfy_origin(cur["ntfy_base_url"]):
+                raise ValueError("请先填写 ntfy 服务地址，再填写令牌")
+            cur["ntfy_auth_origin"] = ntfy_origin(cur["ntfy_base_url"]) if ntfy_auth else ""
+        elif not read_secret_file(cur["ntfy_auth_file"], require_strict_mode=False):
+            cur["ntfy_auth_origin"] = ""
+        elif not cur["ntfy_auth_origin"]:
+            cur["ntfy_auth_origin"] = ntfy_origin(self.settings.delivery.ntfy_base_url)
+
         new_policy = self.settings.delivery.model_validate(cur)
         if not (0.0 <= new_policy.p2_threshold <= new_policy.p1_threshold <= new_policy.p0_threshold <= 10.0):
             raise ValueError("阈值需满足 0 <= P2 <= P1 <= P0 <= 10")
         ZoneInfo(new_policy.timezone)
 
         if apprise_urls_text is not None:
-            cleaned_lines = await validate_apprise_urls_async(apprise_urls_text.splitlines())
+            cleaned_lines = await validate_apprise_urls_async(
+                apprise_urls_text.splitlines(), allow_localhost_ports=self.dispatcher.allow_localhost_webhook_ports
+            )
             write_secret_file_0600(
                 new_policy.apprise_urls_file,
                 ("\n".join(cleaned_lines) + "\n") if cleaned_lines else "",
             )
+
+        if ntfy_auth is not None:
+            write_secret_file_0600(new_policy.ntfy_auth_file, (ntfy_auth + "\n") if ntfy_auth else "")
 
         if new_webhook_secret is not None:
             write_secret_file_0600(
@@ -1870,6 +2025,8 @@ class Pipeline:
             provider=new_policy.llm_provider,
             agy_model=new_policy.agy_model,
             agy_fallback_to_aurelis=new_policy.agy_fallback_to_aurelis,
+            agu_strategy=new_policy.agu_strategy,
+            agu_exclude_accounts=new_policy.agu_exclude_accounts,
         )
         self.settings.persist_delivery_policy()
         return self.ops_status()
@@ -1936,6 +2093,8 @@ class Pipeline:
             "llm_provider": pol.llm_provider,
             "agy_model": pol.agy_model,
             "agy_fallback_to_aurelis": bool(pol.agy_fallback_to_aurelis),
+            "agu_strategy": pol.agu_strategy,
+            "agu_exclude_accounts": list(pol.agu_exclude_accounts),
         }
         return {
             "delivery_policy": public_policy,
@@ -1943,7 +2102,9 @@ class Pipeline:
             "scheduler_jobs": self.store.list_scheduler_jobs(),
             "backup_audits": self.store.list_backup_audits(limit=10),
             "llm_usage_today": self.store.get_llm_usage_today(),
-            "fallback_backlog": self.store.count_fallback_backlog(min_score=pol.p2_threshold),
+            "fallback_backlog": self.store.count_fallback_backlog(
+                min_score=0.0 if int(self.settings.llm_max_items_per_run) <= 0 else pol.p2_threshold
+            ),
             "reddit_oauth_configured": reddit_ok,
             "legacy_count": legacy_count,
             "voice_clients_connected": self.voice_hub.active_clients,

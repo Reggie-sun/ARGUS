@@ -11,7 +11,68 @@ import time
 from .config import Settings
 from .models import ProfileTopic, UserProfile
 from .pipeline import Pipeline
-from .security import harden_process
+from .security import harden_process, redact_secrets
+
+
+_SOURCE_FIELDS = (
+    "source_name",
+    "source_kind",
+    "status",
+    "consecutive_failures",
+    "success_rate",
+    "total_runs",
+    "last_fetched",
+    "last_success_at",
+    "last_run_at",
+    "last_error",
+)
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return number
+
+
+def _terminal_safe(value: object) -> str:
+    """One-line, secret-redacted text without control characters (errors come from remote servers)."""
+    flat = " ".join(str(value or "").split())
+    # Strip before redacting, otherwise a control byte can split a token pattern.
+    return redact_secrets("".join(ch for ch in flat if ch.isprintable()))
+
+
+def _encodable(text: str) -> str:
+    """Escape what the current stdout encoding cannot print, so --check still returns its exit code."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    return text.encode(encoding, "backslashreplace").decode(encoding)
+
+
+def _source_rows(health: list[dict], active: set[str], *, failing_only: bool = False) -> list[dict]:
+    rows = []
+    for entry in health:
+        if failing_only and not int(entry.get("consecutive_failures") or 0):
+            continue
+        row = {key: entry.get(key) for key in _SOURCE_FIELDS}
+        row["active"] = entry.get("source_name") in active
+        for key in ("source_name", "last_error"):
+            row[key] = _terminal_safe(row[key])
+        rows.append(row)
+    return rows
+
+
+def _format_source_table(rows: list[dict]) -> str:
+    lines = ["STATUS    FAILS  SUCCESS  LAST_SUCCESS      SOURCE"]
+    for row in rows:
+        last_ok = str(row["last_success_at"] or "")[:16] or "never"
+        lines.append(
+            f"{str(row['status']):<9} {int(row['consecutive_failures'] or 0):>5}  "
+            f"{float(row['success_rate'] or 0.0):>6.1f}%  {last_ok:<16}  {row['source_name']}"
+            f"{'' if row['active'] else ' (inactive)'}"
+        )
+        if int(row["consecutive_failures"] or 0) and row["last_error"]:
+            lines.append(f"          ! {row['last_error'][:160]}")
+    return "\n".join(lines)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -64,6 +125,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Client IP extraction mode behind local loopback proxy (use 'cloudflare' behind Cloudflare Tunnel)",
     )
     serve_pub.add_argument("--site-title", default="ARGUS 全球 AI 情报态势台")
+    serve_pub.add_argument(
+        "--public-base-url",
+        default="",
+        help="Canonical public origin URL (e.g. https://intel.example.com) for SEO canonical, sitemap, RSS, and OG tags (or set ARGUS_PUBLIC_BASE_URL)",
+    )
 
     exp_pub = sub.add_parser("export-public-db", help="Atomically export DELETE-mode public SQLite snapshot")
     exp_pub.add_argument("dest", help="Target path for atomic public snapshot SQLite file")
@@ -98,9 +164,9 @@ def build_parser() -> argparse.ArgumentParser:
     backup = sub.add_parser("backup", help="Create online SQLite backup")
     backup.add_argument("dest")
 
-    bf = sub.add_parser("backfill", help="Drain fallback LLM analysis backlog within daily call cap")
-    bf.add_argument("--batch-size", type=int, default=8)
-    bf.add_argument("--daily-cap", type=int, default=80)
+    bf = sub.add_parser("backfill", help="Drain fallback LLM analysis backlog")
+    bf.add_argument("--batch-size", type=int, default=20)
+    bf.add_argument("--daily-cap", type=int, default=0, help="Deprecated no-op (daily LLM call cap removed)")
 
     rc = sub.add_parser("recluster", help="Run idempotent cross-lingual event reclustering")
     rc.add_argument("--limit", type=int, default=240)
@@ -112,6 +178,17 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("retention", help="Prune orphaned cached voice MP3 files")
 
     sub.add_parser("status", help="Show SQLite store & outbox statistics")
+
+    srcs = sub.add_parser("sources", help="Show per-source collection health, worst first")
+    srcs.add_argument("--failing", action="store_true", help="Only sources whose latest run failed or degraded")
+    srcs.add_argument("--json", action="store_true", help="Machine-readable output")
+    srcs.add_argument(
+        "--check",
+        type=_positive_int,
+        default=0,
+        metavar="N",
+        help="Exit with code 3 if any active source has failed N or more times in a row",
+    )
     return parser
 
 
@@ -221,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
                 trust_proxy_headers=bool(args.trust_proxy),
                 proxy_mode=(args.proxy_mode.strip() or None),
                 site_title=str(args.site_title or "ARGUS 全球 AI 情报态势台"),
+                public_base_url=(args.public_base_url.strip() or None),
             )
             uvicorn.run(pub_app, host=args.host, port=args.port, log_level="info", proxy_headers=False)
             return 0
@@ -299,7 +377,6 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "run":
             import asyncio
-            from .security import redact_secrets
 
             if args.interval < 60:
                 raise ValueError("run interval must be at least 60 seconds")
@@ -459,6 +536,29 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "status":
             print(json.dumps(pipeline.store.stats(), ensure_ascii=False, indent=2))
             return 0
+
+        if args.command == "sources":
+            health = pipeline.store.list_source_health()
+            # Health records outlive their source; removed, disabled or paused ones must not trip --check.
+            active = {s.name for s in pipeline.active_sources() if s.enabled}
+            active |= {f"WebWatch: {w.name}" for w in pipeline.active_webpage_watches() if w.enabled}
+            active = {name[:200] for name in active}  # health rows are stored truncated
+            rows = _source_rows(health, active, failing_only=args.failing)
+            if args.json:
+                text = json.dumps(rows, ensure_ascii=False, indent=2)
+                # \uXXXX escapes keep the output valid JSON on limited encodings.
+                print(text if _encodable(text) == text else json.dumps(rows, indent=2))
+            elif rows:
+                print(_encodable(_format_source_table(rows)))
+            elif health:
+                print("No failing sources.")
+            else:
+                print("No source runs recorded yet. Run `argus collect` first.")
+            tripped = args.check and any(
+                e.get("source_name") in active and int(e.get("consecutive_failures") or 0) >= args.check
+                for e in health
+            )
+            return 3 if tripped else 0
 
     except (OSError, ValueError, KeyError) as exc:
         print(f"ARGUS error: {type(exc).__name__}: {exc}", file=sys.stderr)

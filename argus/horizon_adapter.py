@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 import feedparser
 import httpx
@@ -78,6 +78,129 @@ def _clean_html(value: str) -> str:
     value = re.sub(r"(?is)<(script|style|noscript).*?>.*?</\1>", " ", value or "")
     value = re.sub(r"(?s)<[^>]+>", " ", value)
     return html.unescape(re.sub(r"\s+", " ", value)).strip()
+
+
+def _clean_commit_html(value: str) -> str:
+    """Strip HTML tags from GitHub commits.atom <content> while preserving line breaks."""
+    raw = re.sub(r"(?is)<(script|style|noscript).*?>.*?</\1>", " ", value or "")
+    raw = re.sub(r"(?is)<br\s*/?>", "\n", raw)
+    raw = re.sub(r"(?s)<[^>]+>", "", raw)
+    raw = html.unescape(raw).replace("\r\n", "\n").replace("\r", "\n")
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in raw.split("\n")]
+    out: list[str] = []
+    blank = False
+    for ln in lines:
+        if not ln:
+            if out and not blank:
+                out.append("")
+                blank = True
+            continue
+        out.append(ln)
+        blank = False
+    return "\n".join(out).strip()
+
+
+_GITHUB_REPO_RE = re.compile(r"^[\w_.-]+/[\w_.-]+$")
+_GITHUB_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,120}$")
+_COMMIT_SHA_LINK_RE = re.compile(r"/commit/([0-9a-f]{7,40})\b", re.IGNORECASE)
+_COMMIT_SHA_ID_RE = re.compile(r"Commit/([0-9a-f]{7,40})\b", re.IGNORECASE)
+_PR_REF_RE = re.compile(r"(?<![A-Za-z0-9_])#(\d{1,7})\b")
+_MERGED_PR_SUBJECT_RE = re.compile(r"\(#(\d{1,7})\)\s*$")
+_MERGE_PR_LINE_RE = re.compile(r"(?i)\bmerge\s+pull\s+request\s+#(\d{1,7})\b")
+_PRERELEASE_TAG_RE = re.compile(
+    r"(?i)(?:(?:^|[-._])(?:alpha|beta|rc|pre|preview|dev|nightly|canary|snapshot|exp|experimental)(?:[-._\d]|$)|\d+(?:a|b|rc|dev)\d+(?:$|[-._]))"
+)
+
+
+def _validate_github_branch(raw_branch: str, *, strip_atom_suffix: bool = False) -> str:
+    b = unquote((raw_branch or "").strip())
+    if not b:
+        return ""
+    if strip_atom_suffix and b.endswith(".atom"):
+        b = b[:-5]
+    if (
+        not b
+        or b.startswith("/")
+        or b.endswith("/")
+        or ".." in b
+        or "//" in b
+        or "@{" in b
+        or not _GITHUB_BRANCH_RE.fullmatch(b)
+    ):
+        raise ValueError(f"Invalid GitHub branch name: {raw_branch!r}")
+    for seg in b.split("/"):
+        if not seg or seg.startswith(".") or seg.endswith(".") or seg.endswith(".lock"):
+            raise ValueError(f"Invalid GitHub branch segment in {raw_branch!r}")
+    return b
+
+
+def parse_github_repo_and_branch(
+    *,
+    repo: str = "",
+    url: str = "",
+    branch: str = "",
+) -> tuple[str, str]:
+    """Parse and strictly validate (owner/repo, branch) from owner/repo[@branch] or github.com URLs."""
+    raw_repo = (repo or "").strip()
+    raw_url = (url or "").strip()
+    eff_branch = _validate_github_branch(branch, strip_atom_suffix=False) if branch and branch.strip() else ""
+
+    url_repo = ""
+    url_branch = ""
+    if raw_url or (raw_repo and raw_repo.startswith(("http://", "https://"))):
+        target_url = raw_url if raw_url else raw_repo
+        parsed = urlsplit(target_url)
+        host = (parsed.hostname or "").lower()
+        if host not in {"github.com", "www.github.com"}:
+            raise SecurityError("GitHub 监控源必须位于 github.com")
+        raw_path = parsed.path.lstrip("/")
+        parts = raw_path.split("/")
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            raise ValueError(f"Invalid GitHub repository URL: {target_url}")
+        owner = parts[0]
+        repo_name = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
+        cand_repo = f"{owner}/{repo_name}"
+        if not _GITHUB_REPO_RE.fullmatch(cand_repo):
+            raise ValueError(f"Invalid GitHub repository: {cand_repo}")
+        url_repo = cand_repo
+        if len(parts) >= 4 and parts[2].lower() in {"commits", "tree"}:
+            branch_tail = "/".join(parts[3:])
+            if branch_tail and branch_tail.lower() != "commits.atom":
+                url_branch = _validate_github_branch(
+                    branch_tail,
+                    strip_atom_suffix=(parts[2].lower() == "commits"),
+                )
+
+    if raw_repo and not raw_repo.startswith(("http://", "https://")):
+        if "@" in raw_repo:
+            repo_part, br_part = raw_repo.split("@", 1)
+            cleaned = repo_part.strip("/")
+            if not eff_branch:
+                if not br_part.strip():
+                    raise ValueError(f"Empty GitHub branch in {repo!r}")
+                eff_branch = _validate_github_branch(br_part, strip_atom_suffix=False)
+        else:
+            cleaned = raw_repo.strip("/")
+        if cleaned.endswith(".git"):
+            cleaned = cleaned[:-4]
+        if not _GITHUB_REPO_RE.fullmatch(cleaned):
+            raise ValueError(f"Invalid GitHub repository: {repo}")
+        return cleaned, eff_branch or url_branch
+
+    if url_repo:
+        return url_repo, eff_branch or url_branch
+
+    raise ValueError("Missing GitHub repository")
+
+
+def github_releases_atom_url(repo: str) -> str:
+    return f"https://github.com/{repo}/releases.atom"
+
+
+def github_commits_atom_url(repo: str, branch: str = "") -> str:
+    if branch:
+        return f"https://github.com/{repo}/commits/{quote(branch, safe='/')}.atom"
+    return f"https://github.com/{repo}/commits.atom"
 
 
 def _make_horizon_safe_client(timeout: float = 20.0) -> httpx.AsyncClient:
@@ -319,6 +442,7 @@ async def _fetch_github_releases_atom(repo: str, config: SourceConfig, wide_sinc
             body_raw = _clean_html(str(entry.get("summary", "") or ""))
         tag_slug = link.rstrip("/").rsplit("/", 1)[-1] if "/releases/tag/" in link else raw_title
         title = raw_title if repo.lower() in raw_title.lower() else f"{repo} released {raw_title}"
+        is_prerelease = bool(_PRERELEASE_TAG_RE.search(tag_slug))
         items.append(
             Item(
                 source=config.name,
@@ -327,11 +451,15 @@ async def _fetch_github_releases_atom(repo: str, config: SourceConfig, wide_sinc
                 url=link,
                 content=sanitize_untrusted_text(body_raw or f"GitHub release {tag_slug} for {repo}", 14_000),
                 published_at=pub_iso,
-                tags=list(config.tags) + ["github-release"],
+                tags=list(dict.fromkeys(list(config.tags) + ["github-release"])),
                 metadata={
                     "source_kind": "horizon_github_release",
+                    "github_stream": "release",
                     "repo": repo,
                     "tag": tag_slug[:80],
+                    "release_available": True,
+                    "upgrade_ready": not is_prerelease,
+                    "is_prerelease": is_prerelease,
                     "author": str(entry.get("author", "") or ""),
                     "via_atom": True,
                 },
@@ -340,10 +468,179 @@ async def _fetch_github_releases_atom(repo: str, config: SourceConfig, wide_sinc
     return items
 
 
+async def _fetch_github_commits_atom(
+    repo: str,
+    branch: str,
+    config: SourceConfig,
+    since: datetime,
+    timeout: float,
+) -> list[Item]:
+    """Low-rate-limit official GitHub public commits.atom feed via ARGUS SafeAsyncTransport."""
+    atom_url = github_commits_atom_url(repo, branch)
+    resp: httpx.Response | None = None
+    async with create_safe_async_client(timeout=timeout) as client:
+        for attempt in range(2):
+            try:
+                resp = await safe_async_request(
+                    client,
+                    "GET",
+                    atom_url,
+                    headers={"Accept": "application/atom+xml, application/xml, text/xml, */*"},
+                )
+                if resp.status_code in {429, 502, 503, 504} and attempt == 0:
+                    await asyncio.sleep(0.8)
+                    continue
+                break
+            except (httpx.ConnectTimeout, httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.ConnectError):
+                if attempt == 0:
+                    await asyncio.sleep(0.6)
+                    continue
+                raise
+    if resp is None or resp.status_code >= 400:
+        raise SourceError(f"{repo}: commits.atom HTTP {resp.status_code if resp is not None else 'ERR'}")
+    ctype = str((resp.headers or {}).get("content-type", "")).split(";", 1)[0].strip().lower()
+    raw_bytes = resp.content or b""
+    head_probe = raw_bytes[:512].lstrip().lower()
+    allowed_xml_types = {"application/atom+xml", "application/xml", "text/xml", "application/rss+xml"}
+    if ctype and ctype not in allowed_xml_types and not ctype.endswith("+xml"):
+        raise SourceError(f"{repo}: commits.atom unexpected Content-Type {ctype!r}")
+    if head_probe.startswith((b"<!doctype html", b"<html")):
+        raise SourceError(f"{repo}: commits.atom returned HTML instead of Atom XML")
+    parsed = feedparser.parse(raw_bytes)
+    if getattr(parsed, "bozo", False) or not str(getattr(parsed, "version", "") or "").lower().startswith("atom"):
+        raise SourceError(f"{repo}: commits.atom malformed or non-Atom XML payload")
+
+    # Infer actual branch name from feed metadata when default commits.atom was requested
+    eff_branch = branch
+    is_default_branch = not bool(branch)
+    if not eff_branch:
+        feed_meta = parsed.feed or {}
+        for ln in feed_meta.get("links") or []:
+            if isinstance(ln, dict) and str(ln.get("rel") or "") == "self":
+                href = str(ln.get("href") or "")
+                m_br = re.search(r"/commits/(.+?)\.atom$", href)
+                if m_br:
+                    try:
+                        eff_branch = _validate_github_branch(m_br.group(1), strip_atom_suffix=False)
+                        break
+                    except ValueError:
+                        pass
+        if not eff_branch:
+            feed_title = str(feed_meta.get("title") or "")
+            if ":" in feed_title:
+                cand_br = feed_title.rsplit(":", 1)[-1].strip()
+                try:
+                    eff_branch = _validate_github_branch(cand_br, strip_atom_suffix=False)
+                except ValueError:
+                    eff_branch = ""
+    eff_branch = eff_branch or "default"
+
+    items: list[Item] = []
+    for entry in parsed.entries or []:
+        if len(items) >= config.max_items:
+            break
+        raw_title = _clean_html(str(entry.get("title", "")))
+        link = sanitize_stored_url(str(entry.get("link", "") or entry.get("id", "")).strip())
+        if not raw_title and not link:
+            continue
+        pub_iso = ""
+        pub_dt: datetime | None = None
+        for tf in ("updated_parsed", "published_parsed"):
+            st = entry.get(tf)
+            if st:
+                try:
+                    pub_dt = datetime.fromtimestamp(calendar.timegm(st), timezone.utc)
+                    pub_iso = pub_dt.replace(microsecond=0).isoformat()
+                    break
+                except Exception:
+                    pass
+        if pub_dt is not None and pub_dt < since:
+            continue
+
+        full_msg = ""
+        if entry.get("content") and isinstance(entry["content"], list):
+            full_msg = _clean_commit_html(str(entry["content"][0].get("value", "")))
+        if not full_msg:
+            full_msg = _clean_commit_html(str(entry.get("summary", "") or ""))
+
+        first_line = full_msg.splitlines()[0].strip() if full_msg else ""
+        # GitHub commits.atom truncates <title> with '…' while <content> carries the complete commit subject
+        if first_line and (not raw_title or raw_title.endswith(("…", "...")) or len(first_line) > len(raw_title)):
+            subject = first_line
+        else:
+            subject = raw_title or first_line
+
+        sha_m = _COMMIT_SHA_LINK_RE.search(link) or _COMMIT_SHA_ID_RE.search(str(entry.get("id") or ""))
+        commit_sha = sha_m.group(1).lower() if sha_m else ""
+        short_sha = commit_sha[:8]
+        author = str(entry.get("author", "") or "").strip()
+        pr_nums = [f"#{n}" for n in dict.fromkeys(_PR_REF_RE.findall(full_msg or subject))][:6]
+        merged_pr_hits = _MERGED_PR_SUBJECT_RE.findall(subject) + _MERGE_PR_LINE_RE.findall(full_msg or subject)
+        merged_pr_nums = [f"#{n}" for n in dict.fromkeys(merged_pr_hits)][:4]
+
+        if short_sha:
+            title = f"{repo}@{eff_branch} commit {short_sha}: {subject}"
+        else:
+            title = f"{repo}@{eff_branch} commit: {subject}"
+
+        branch_header = (
+            f"GitHub Commit (未发版默认分支提交 / Unreleased default-branch commit on {repo}@{eff_branch})"
+            if is_default_branch
+            else f"GitHub Commit (未发版分支提交 / Unreleased commit on branch {eff_branch} of {repo})"
+        )
+        body_lines = [
+            branch_header,
+            f"Repository: {repo} | Branch: {eff_branch}" + (f" | Commit: {commit_sha}" if commit_sha else ""),
+        ]
+        if author:
+            body_lines.append(f"Author: {author}")
+        if pr_nums:
+            body_lines.append(f"Referenced PR/Issues: {', '.join(pr_nums)}")
+        body_lines.append("")
+        body_lines.append(full_msg or subject)
+
+        items.append(
+            Item(
+                source=config.name,
+                source_type="horizon_github_commit",
+                title=sanitize_untrusted_text(title, 500),
+                url=link,
+                content=sanitize_untrusted_text("\n".join(body_lines), 12_000),
+                published_at=pub_iso,
+                tags=list(dict.fromkeys(list(config.tags) + ["github-commit", "unreleased-commit"])),
+                metadata={
+                    "source_kind": "horizon_github_commit",
+                    "github_stream": "commit",
+                    "repo": repo,
+                    "branch": eff_branch,
+                    "is_default_branch": is_default_branch,
+                    "commit_sha": commit_sha,
+                    "short_sha": short_sha,
+                    "pr_numbers": pr_nums,
+                    "merged_pr_numbers": merged_pr_nums,
+                    "upgrade_ready": False,
+                    "author": author,
+                    "via_atom": True,
+                },
+            )
+        )
+    return items
+
+
+async def _fetch_horizon_github_commit(config: SourceConfig, since: datetime, timeout: float) -> tuple[list[Item], list[str]]:
+    try:
+        repo, branch = parse_github_repo_and_branch(repo=config.repo, url=config.url, branch=config.branch)
+    except ValueError as exc:
+        raise SourceError(str(exc)) from exc
+    items = await _fetch_github_commits_atom(repo, branch, config, since, timeout)
+    return items, []
+
+
 async def _fetch_horizon_github_release(config: SourceConfig, since: datetime, timeout: float) -> tuple[list[Item], list[str]]:
-    repo = config.repo or config.url.rsplit("github.com/", 1)[-1].strip("/")
-    if not re.fullmatch(r"[\w_.-]+/[\w_.-]+", repo):
-        raise SourceError(f"Invalid GitHub repository: {repo}")
+    try:
+        repo, _ = parse_github_repo_and_branch(repo=config.repo, url=config.url)
+    except ValueError as exc:
+        raise SourceError(str(exc)) from exc
     wide_since = min(since, datetime.now(timezone.utc) - timedelta(days=30))
     # Primary: official public GitHub releases.atom (ZERO API 403 rate-limit ceiling!)
     try:
@@ -654,6 +951,8 @@ async def fetch_source_with_diagnostics(
             return await _fetch_horizon_hn(config, since, timeout)
         if kind in {"horizon_github_release", "github_release", "github-releases", "github"}:
             return await _fetch_horizon_github_release(config, since, timeout)
+        if kind in {"horizon_github_commit", "github_commit", "github_commits", "github-commits"}:
+            return await _fetch_horizon_github_commit(config, since, timeout)
         if kind == "github_trending":
             return await _fetch_github_trending(config, timeout), []
         if kind in {"horizon_telegram", "telegram"}:

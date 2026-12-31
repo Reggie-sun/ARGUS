@@ -197,6 +197,16 @@
       ]
     },
     {
+      "kind": "horizon_github_commit",
+      "name": "Horizon Commits",
+      "repo": "Thysrael/Horizon",
+      "max_items": 6,
+      "tags": [
+        "github-oss",
+        "ai-agent-harness"
+      ]
+    },
+    {
       "kind": "horizon_github_release",
       "name": "Astral uv Releases",
       "repo": "astral-sh/uv",

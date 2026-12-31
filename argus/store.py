@@ -245,6 +245,7 @@ class Store:
                     title TEXT NOT NULL,
                     markdown TEXT NOT NULL,
                     sections_json TEXT NOT NULL DEFAULT '[]',
+                    overall_synthesis_json TEXT NOT NULL DEFAULT '{}',
                     item_ids_json TEXT NOT NULL DEFAULT '[]',
                     delivered_channels TEXT NOT NULL DEFAULT '[]',
                     created_at TEXT NOT NULL
@@ -332,6 +333,13 @@ class Store:
                     revoked_at TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_mobile_sessions_active ON mobile_sessions(revoked_at, expires_at);
+
+                CREATE TABLE IF NOT EXISTS synthesis_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    synthesis_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_synthesis_cache_created ON synthesis_cache(created_at DESC);
                 """
             )
             # Safe forward migration if upgrading an older ARGUS SQLite file
@@ -344,6 +352,7 @@ class Store:
             self._ensure_column(db, "source_health", "success_runs", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column(db, "source_health", "last_latency_ms", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column(db, "briefings", "language", "TEXT NOT NULL DEFAULT 'zh-CN'")
+            self._ensure_column(db, "briefings", "overall_synthesis_json", "TEXT NOT NULL DEFAULT '{}'")
             self._ensure_column(db, "voice_broadcasts", "language", "TEXT NOT NULL DEFAULT 'zh-CN'")
             # Idempotent backfill for legacy DBs upgraded before explicit language columns existed
             db.execute(
@@ -830,6 +839,68 @@ class Store:
             return None
         return UserProfile.model_validate_json(row["profile_json"])
 
+    # ---------- Overall Synthesis Cache ----------
+    def get_cached_synthesis(self, cache_key: str, *, max_age_seconds: int = 21600) -> dict[str, Any] | None:
+        if not cache_key:
+            return None
+        try:
+            with self.connection() as db:
+                row = db.execute(
+                    "SELECT synthesis_json, created_at FROM synthesis_cache WHERE cache_key=?",
+                    (cache_key,),
+                ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if not row:
+            return None
+        created_raw = str(row["created_at"] or "").strip()
+        if not created_raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            age_sec = (datetime.now(timezone.utc) - dt).total_seconds()
+            if age_sec < -300:
+                return None
+            if max_age_seconds > 0 and age_sec > max_age_seconds:
+                return None
+        except ValueError:
+            return None
+        try:
+            parsed = json.loads(row["synthesis_json"] or "{}")
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+    def save_cached_synthesis(self, cache_key: str, synthesis: dict[str, Any]) -> None:
+        if self.read_only or not cache_key or not isinstance(synthesis, dict):
+            return
+        now_iso = utc_now()
+        payload = json.dumps(synthesis, ensure_ascii=False)
+        with self.connection() as db:
+            db.execute(
+                """INSERT INTO synthesis_cache(cache_key, synthesis_json, created_at)
+                   VALUES(?, ?, ?)
+                   ON CONFLICT(cache_key) DO UPDATE SET synthesis_json=excluded.synthesis_json, created_at=excluded.created_at""",
+                (cache_key, payload, now_iso),
+            )
+            db.execute(
+                """DELETE FROM synthesis_cache
+                   WHERE cache_key NOT IN (
+                       SELECT cache_key FROM synthesis_cache ORDER BY created_at DESC LIMIT 40
+                   )"""
+            )
+
+    def clear_synthesis_cache(self) -> None:
+        if self.read_only:
+            return
+        try:
+            with self.connection() as db:
+                db.execute("DELETE FROM synthesis_cache")
+        except sqlite3.OperationalError:
+            pass
+
     def record_feedback(self, item_id: str, label: str, note: str = "") -> None:
         allowed = {"saved", "ignored", "not_interested", "deep_research", "relevant", "irrelevant", "dismissed"}
         if label not in allowed:
@@ -1017,7 +1088,17 @@ class Store:
             )
             return cur.rowcount == 1
 
-    def mark_outbox_failed(self, outbox_id: str, *, lease_owner: str, error: str, base_backoff_seconds: int = 30) -> str:
+    def mark_outbox_failed(
+        self,
+        outbox_id: str,
+        *,
+        lease_owner: str,
+        error: str,
+        base_backoff_seconds: int = 30,
+        payload: dict[str, Any] | None = None,
+        partly_delivered: bool = False,
+    ) -> str:
+        """Record a failed attempt; `payload` keeps which targets are finished so a retry skips them."""
         now_dt = datetime.now(timezone.utc).replace(microsecond=0)
         now = now_dt.isoformat()
         with self.connection() as db:
@@ -1038,9 +1119,15 @@ class Store:
                 next_at = (now_dt + timedelta(seconds=delay)).isoformat()
             cur = db.execute(
                 """UPDATE delivery_outbox
-                   SET status=?, attempts=?, next_attempt_at=?, lease_owner='', lease_until='', last_error=?, updated_at=?
+                   SET status=?, attempts=?, next_attempt_at=?, lease_owner='', lease_until='', last_error=?, updated_at=?,
+                       payload_json=COALESCE(?, payload_json),
+                       delivered_at=CASE WHEN ? AND delivered_at='' THEN ? ELSE delivered_at END
                    WHERE outbox_id=? AND status='leased' AND lease_owner=?""",
-                (new_status, attempts, next_at, error[:500], now, outbox_id, lease_owner),
+                (
+                    new_status, attempts, next_at, error[:500], now,
+                    None if payload is None else json.dumps(payload, ensure_ascii=False),
+                    partly_delivered, now, outbox_id, lease_owner,
+                ),
             )
             return new_status if cur.rowcount == 1 else "lease_lost"
 
@@ -1048,7 +1135,7 @@ class Store:
         placeholders = ",".join("?" for _ in channels)
         with self.connection() as db:
             row = db.execute(
-                f"SELECT COUNT(*) FROM delivery_outbox WHERE status='sent' AND delivered_at >= ? AND channel IN ({placeholders})",
+                f"SELECT COUNT(*) FROM delivery_outbox WHERE delivered_at >= ? AND channel IN ({placeholders})",
                 (since_iso, *channels),
             ).fetchone()
             return int(row[0]) if row else 0
@@ -1468,6 +1555,7 @@ class Store:
         disabled_reason: str = "",
     ) -> None:
         now = utc_now()
+        source_name = source_name[:200]
         with self.connection() as db:
             existing = db.execute(
                 "SELECT consecutive_failures, last_success_at, total_runs, success_runs FROM source_health WHERE source_name=?",
@@ -1511,7 +1599,7 @@ class Store:
                      last_error=excluded.last_error,
                      updated_at=excluded.updated_at""",
                 (
-                    source_name[:200],
+                    source_name,
                     source_kind[:60],
                     status,
                     now,
@@ -1728,12 +1816,69 @@ class Store:
                 }
             return out
 
+        from .config import default_profile_topics
+
+        canonical_topic_ids = {t.id.strip().lower() for t in default_profile_topics()}
+
+        # Fail-closed: union muted_sources, muted_keywords & private custom topic IDs across ALL stored admin profiles.
+        # If any profile row cannot be parsed, abort export so mute filters can never be silently bypassed.
+        muted_sources: list[str] = []
+        muted_keywords: list[str] = []
+        private_topic_tokens: set[str] = set()
+        with self.connection() as src_db:
+            prof_rows = src_db.execute("SELECT profile_name, profile_json FROM user_profiles").fetchall()
+            for prow in prof_rows:
+                try:
+                    pobj = UserProfile.model_validate_json(prow["profile_json"])
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Refusing public snapshot export: failed to parse profile {prow['profile_name']!r}: {type(exc).__name__}"
+                    ) from exc
+                muted_sources.extend(pobj.muted_sources)
+                muted_keywords.extend(pobj.muted_keywords)
+                for topic in pobj.topics:
+                    tid = str(topic.id or "").strip().lower()
+                    tname = str(topic.name or "").strip().lower()
+                    if tid and tid not in canonical_topic_ids:
+                        private_topic_tokens.add(tid)
+                        if tname:
+                            private_topic_tokens.add(tname)
+        blocked_tag_tokens = private_topic_tokens | {k.strip().lower() for k in muted_keywords if k.strip()}
+
+        def _scrub_tags(raw_tags: Any, limit: int = 12) -> list[str]:
+            out_t: list[str] = []
+            for t in raw_tags or []:
+                s = str(t)[:60].strip()
+                if not s:
+                    continue
+                if s.lower() in blocked_tag_tokens:
+                    continue
+                out_t.append(s)
+                if len(out_t) >= limit:
+                    break
+            return out_t
+
         def _scrub_public_item(item: Item) -> Item:
             raw_meta = item.metadata if isinstance(item.metadata, dict) else {}
             pub_meta: dict[str, Any] = {}
             ct = str(raw_meta.get("change_type") or "").strip().lower()
             if ct in {"diff", "baseline"}:
                 pub_meta["change_type"] = ct
+            gh_stream = str(raw_meta.get("github_stream") or "").strip().lower()
+            if gh_stream in {"commit", "release"}:
+                pub_meta["github_stream"] = gh_stream
+                for gk, gmax in (("repo", 160), ("branch", 120), ("short_sha", 16), ("tag", 80)):
+                    gv = str(raw_meta.get(gk) or "").strip()
+                    if gv:
+                        pub_meta[gk] = gv[:gmax]
+                if "is_default_branch" in raw_meta:
+                    pub_meta["is_default_branch"] = bool(raw_meta.get("is_default_branch"))
+                if "release_available" in raw_meta:
+                    pub_meta["release_available"] = bool(raw_meta.get("release_available"))
+                if "is_prerelease" in raw_meta:
+                    pub_meta["is_prerelease"] = bool(raw_meta.get("is_prerelease"))
+                if "upgrade_ready" in raw_meta:
+                    pub_meta["upgrade_ready"] = bool(raw_meta.get("upgrade_ready")) and not bool(raw_meta.get("is_prerelease", False))
             ev_meta = _scrub_evidence_map(raw_meta.get("evidence_sources"))
             if ev_meta:
                 pub_meta["evidence_sources"] = ev_meta
@@ -1745,7 +1890,7 @@ class Store:
             if isinstance(cred, (int, float)) and not isinstance(cred, bool):
                 pub_a["source_credibility"] = round(float(cred), 3)
             if isinstance(raw_a.get("topic_tags"), list):
-                pub_a["topic_tags"] = [str(t)[:60] for t in raw_a["topic_tags"][:10] if str(t).strip()]
+                pub_a["topic_tags"] = _scrub_tags(raw_a["topic_tags"], limit=10)
             if raw_a.get("event_key"):
                 pub_a["event_key"] = str(raw_a["event_key"])[:120]
             ev_src = _scrub_evidence_map(raw_a.get("evidence_sources") or raw_a.get("evidence_map"))
@@ -1762,7 +1907,7 @@ class Store:
                 content="",
                 published_at=item.published_at,
                 collected_at=item.collected_at,
-                tags=[str(t)[:60] for t in (item.tags or [])[:12] if str(t).strip()],
+                tags=_scrub_tags(item.tags, limit=12),
                 metadata=pub_meta,
                 score=float(item.score or 0.0),
                 priority_tier=item.priority_tier,
@@ -1771,21 +1916,6 @@ class Store:
                 analysis=pub_a,
             )
 
-        # Fail-closed: union muted_sources & muted_keywords across ALL stored admin profiles.
-        # If any profile row cannot be parsed, abort export so mute filters can never be silently bypassed.
-        muted_sources: list[str] = []
-        muted_keywords: list[str] = []
-        with self.connection() as src_db:
-            prof_rows = src_db.execute("SELECT profile_name, profile_json FROM user_profiles").fetchall()
-            for prow in prof_rows:
-                try:
-                    pobj = UserProfile.model_validate_json(prow["profile_json"])
-                except Exception as exc:
-                    raise RuntimeError(
-                        f"Refusing public snapshot export: failed to parse profile {prow['profile_name']!r}: {type(exc).__name__}"
-                    ) from exc
-                muted_sources.extend(pobj.muted_sources)
-                muted_keywords.extend(pobj.muted_keywords)
         filter_prof = UserProfile(
             profile_name="argus-public-filter",
             topics=[],
@@ -1843,6 +1973,11 @@ class Store:
                 for crow in cluster_rows:
                     if str(crow["cluster_id"] or "") not in pub_cluster_ids:
                         continue
+                    try:
+                        raw_ctags = json.loads(crow["tags"] or "[]")
+                    except json.JSONDecodeError:
+                        raw_ctags = []
+                    clean_ctags = json.dumps(_scrub_tags(raw_ctags, limit=12), ensure_ascii=False)
                     dst_db.execute(
                         """
                         INSERT OR REPLACE INTO event_clusters(
@@ -1858,7 +1993,7 @@ class Store:
                             crow["last_seen_at"],
                             crow["item_count"],
                             crow["max_score"],
-                            crow["tags"],
+                            clean_ctags,
                             crow["summary"],
                         ),
                     )
@@ -2059,6 +2194,7 @@ class Store:
         item_ids: list[str],
         delivered_channels: list[str] | None = None,
         language: str = "zh-CN",
+        overall_synthesis: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         from .i18n import normalize_language
 
@@ -2068,13 +2204,14 @@ class Store:
         with self.connection() as db:
             db.execute(
                 """INSERT INTO briefings(
-                       brief_id, kind, window_key, language, title, markdown, sections_json, item_ids_json, delivered_channels, created_at
-                   ) VALUES(?,?,?,?,?,?,?,?,?,?)
+                       brief_id, kind, window_key, language, title, markdown, sections_json, overall_synthesis_json, item_ids_json, delivered_channels, created_at
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(window_key) DO UPDATE SET
                      language=excluded.language,
                      title=excluded.title,
                      markdown=excluded.markdown,
                      sections_json=excluded.sections_json,
+                     overall_synthesis_json=excluded.overall_synthesis_json,
                      item_ids_json=excluded.item_ids_json,
                      delivered_channels=CASE WHEN excluded.delivered_channels <> '[]' THEN excluded.delivered_channels ELSE briefings.delivered_channels END,
                      created_at=excluded.created_at""",
@@ -2086,6 +2223,7 @@ class Store:
                     title[:200],
                     markdown,
                     json.dumps(sections, ensure_ascii=False),
+                    json.dumps(overall_synthesis or {}, ensure_ascii=False),
                     json.dumps(item_ids, ensure_ascii=False),
                     json.dumps(delivered_channels or [], ensure_ascii=False),
                     now,
@@ -2104,6 +2242,12 @@ class Store:
                 d[dst] = json.loads(raw) if isinstance(raw, str) else list(raw)
             except Exception:
                 d[dst] = []
+        raw_syn = d.pop("overall_synthesis_json", "{}")
+        try:
+            parsed_syn = json.loads(raw_syn) if isinstance(raw_syn, str) else (dict(raw_syn) if isinstance(raw_syn, dict) else {})
+            d["overall_synthesis"] = parsed_syn if isinstance(parsed_syn, dict) else {}
+        except Exception:
+            d["overall_synthesis"] = {}
         d["language"] = normalize_language(d.get("language"))
         return d
 

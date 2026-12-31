@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -63,14 +64,17 @@ def _make_sample_item(
     score: float = 8.9,
     tier: str = "P0",
 ) -> Item:
+    now = datetime.now(timezone.utc)
+    published_iso = (now - timedelta(hours=1)).isoformat()
+    collected_iso = (now - timedelta(minutes=55)).isoformat()
     return Item(
         item_id=item_id,
         source="OpenAI Blog",
         source_type="horizon_rss",
         title=title,
         url="https://openai.com/index/codex-v2/",
-        published_at="2026-12-29T06:00:00+00:00",
-        collected_at="2026-12-29T06:05:00+00:00",
+        published_at=published_iso,
+        collected_at=collected_iso,
         content="OpenAI announced Codex v2 with parallel sandbox execution and lower API latency.",
         score=score,
         priority_tier=tier,
@@ -107,7 +111,7 @@ def _make_sample_item(
                     "source_type": "horizon_rss",
                     "title": title,
                     "url": "https://openai.com/index/codex-v2/",
-                    "published_at": "2026-12-29T06:00:00+00:00",
+                    "published_at": published_iso,
                 }
             },
         },

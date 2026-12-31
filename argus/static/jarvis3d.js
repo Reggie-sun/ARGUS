@@ -398,6 +398,14 @@
       pointerClientX: -9999,
       pointerClientY: -9999,
       pointerInside: false,
+      pointerTarget: null,
+      hostRect: null,
+      hostRectDirty: true,
+      pickDirty: false,
+      lastPickMs: 0,
+      pickCooldownUntil: 0,
+      hoverSource: '',
+      hoverClearTimer: 0,
       // Pointer orbit drag state (with strict multi-pointer isolation + pointerCapture tracking)
       dragging: false,
       activePointerId: null,
@@ -1254,10 +1262,36 @@
       };
     }
 
-    function pickPanoramaAt(clientX, clientY) {
+    function getHostRect(force) {
+      if (force || state.hostRectDirty || !state.hostRect || state.hostRect.width <= 0) {
+        state.hostRect = interactHost.getBoundingClientRect();
+        state.hostRectDirty = false;
+      }
+      return state.hostRect;
+    }
+
+    function cancelHoverClear() {
+      if (state.hoverClearTimer) {
+        clearTimeout(state.hoverClearTimer);
+        state.hoverClearTimer = 0;
+      }
+    }
+
+    function scheduleHoverClear(delayMs) {
+      if (!state.hoveredId || state.hoverSource !== 'stage') return;
+      if (state.hoverClearTimer) return;
+      state.hoverClearTimer = setTimeout(() => {
+        state.hoverClearTimer = 0;
+        if (!state.destroyed && !state.dragging && state.hoverSource === 'stage') {
+          applyHoverHighlight('', [], '');
+        }
+      }, delayMs || 180);
+    }
+
+    function pickPanoramaAt(clientX, clientY, rectOverride) {
       const pano = state.panorama;
       if (!pano || state.mode !== 'panorama' || !state.active3D) return { primaryId: '', candidateIds: [] };
-      const rect = interactHost.getBoundingClientRect();
+      const rect = rectOverride || getHostRect(false);
       const mx = clientX - rect.left;
       const my = clientY - rect.top;
       if (mx < 0 || my < 0 || mx > rect.width || my > rect.height) {
@@ -1265,6 +1299,7 @@
       }
 
       const hits = [];
+      let stickyHit = null;
       for (const it of pano.items || []) {
         if (!it.visibleAtT) continue;
         const topP = projectWorldToScreen(it.x, FLOOR_Y + 0.04 + it.pillarH + 0.14, it.z);
@@ -1279,15 +1314,21 @@
           const d = Math.hypot(midP.x - mx, midP.y - my);
           if (d < bestDist) { bestDist = d; bestZ = midP.z; }
         }
-        if (bestDist <= 22) {
-          hits.push({
+        const isCurrentSticky = Boolean(state.hoveredId && it.id === state.hoveredId);
+        if (bestDist <= 22 || (isCurrentSticky && bestDist <= 26)) {
+          const rec = {
             id: it.id,
             dist: bestDist,
             z: bestZ,
             matched: !pano.highlightFilterActive || it.matched,
             p0Bonus: it.tier === 'P0' ? -4 : (it.tier === 'P1' ? -1.5 : 0),
-          });
+          };
+          if (isCurrentSticky) stickyHit = rec;
+          if (bestDist <= 22) hits.push(rec);
         }
+      }
+      if (!hits.length && stickyHit) {
+        return { primaryId: stickyHit.id, candidateIds: [stickyHit.id] };
       }
       // Strict transitive total-order picking comparator
       hits.sort((a, b) => {
@@ -1298,20 +1339,30 @@
         if (a.z !== b.z) return a.z - b.z;
         return String(a.id).localeCompare(String(b.id));
       });
+      // Anti-jitter stickiness: keep current hovered pillar when another candidate is nearly equidistant
+      if (stickyHit && hits.length && hits[0].id !== stickyHit.id && stickyHit.dist <= hits[0].dist + 5 && stickyHit.matched === hits[0].matched) {
+        const rest = hits.filter((h) => h.id !== stickyHit.id).slice(0, 4).map((h) => h.id);
+        return { primaryId: stickyHit.id, candidateIds: [stickyHit.id, ...rest] };
+      }
       return {
         primaryId: hits.length ? hits[0].id : '',
         candidateIds: hits.slice(0, 5).map((h) => h.id),
       };
     }
 
-    function applyHoverHighlight(nextId, candidates) {
+    function applyHoverHighlight(nextId, candidates, source) {
+      cancelHoverClear();
       const nextCands = Array.isArray(candidates) ? candidates : [];
       const candSig = nextCands.join(',');
       const prevCandSig = state.hoveredCandidates.join(',');
-      if (state.hoveredId === nextId && candSig === prevCandSig) return;
+      if (state.hoveredId === nextId && candSig === prevCandSig) {
+        if (nextId && source) state.hoverSource = source;
+        return;
+      }
       const prevId = state.hoveredId;
       state.hoveredId = nextId;
       state.hoveredCandidates = nextCands;
+      state.hoverSource = nextId ? (source || state.hoverSource || 'stage') : '';
       const pano = state.panorama;
       if (pano && state.mode === 'panorama' && prevId !== nextId) {
         for (const id of [prevId, nextId]) {
@@ -1354,7 +1405,6 @@
         camera.position.z.toFixed(3),
         state.width,
         state.height,
-        state.hoveredId,
         pano.projection,
         Number(pano.timeCursor ?? 1).toFixed(3),
         (pano.items || []).length,
@@ -1448,6 +1498,11 @@
       return Boolean(target.closest('button, a, input, select, textarea, label, .spatial-4d-hud-card'));
     }
 
+    function isRightRailTarget(target) {
+      if (!target || typeof target.closest !== 'function') return false;
+      return Boolean(target.closest('#spatialIntelRail, .spatial-intel-rail'));
+    }
+
     function releaseDrag() {
       if (state.pointerCaptureHeld && state.activePointerId !== null && typeof interactHost.releasePointerCapture === 'function') {
         try {
@@ -1463,10 +1518,21 @@
       interactHost.classList.remove('is-orbiting');
     }
 
+    function onPointerEnter() {
+      state.hostRectDirty = true;
+    }
+
+    function onWindowScroll() {
+      state.hostRectDirty = true;
+    }
+
     function onPointerDown(ev) {
       if (!state.active3D || ev.button !== 0) return;
       if (state.dragging && state.activePointerId !== null) return;
       if (isInteractiveTarget(ev.target)) return;
+      getHostRect(true);
+      cancelHoverClear();
+      state.pickDirty = false;
       state.dragging = true;
       state.activePointerId = ev.pointerId;
       state.pointerCaptureHeld = false;
@@ -1490,43 +1556,57 @@
       if (!state.active3D) return;
       state.pointerClientX = ev.clientX;
       state.pointerClientY = ev.clientY;
-      const rect = interactHost.getBoundingClientRect();
+      state.pointerTarget = ev.target;
+
+      // Never fight with the docked right-hand intelligence rail (scrolling or inspecting)!
+      if (!state.dragging && isRightRailTarget(ev.target)) {
+        state.pointerInside = false;
+        state.pickDirty = false;
+        return;
+      }
+
+      if (state.dragging) {
+        if (state.activePointerId !== null && ev.pointerId !== state.activePointerId) return;
+        const dx = ev.clientX - state.lastX;
+        const dy = ev.clientY - state.lastY;
+        state.lastX = ev.clientX;
+        state.lastY = ev.clientY;
+        if (Math.hypot(ev.clientX - state.dragStartX, ev.clientY - state.dragStartY) > 5) {
+          state.dragMoved = true;
+          state.userMovedCamera = true;
+        }
+        state.pickDirty = false;
+        state.pickCooldownUntil = performance.now() + 140;
+        const maxYaw = state.mode === 'panorama' ? Math.PI * 2 : 0.92;
+        if (state.mode === 'panorama') {
+          state.targetYaw -= dx * 0.0062;
+          state.targetPitch = Math.max(0.12, Math.min(1.18, state.targetPitch + dy * 0.0046));
+        } else {
+          state.targetYaw = Math.max(-maxYaw, Math.min(maxYaw, state.targetYaw - dx * 0.0052));
+          state.targetPitch = Math.max(-0.08, Math.min(0.68, state.targetPitch + dy * 0.0042));
+        }
+        return;
+      }
+
+      const rect = getHostRect(false);
       const inside = rect.width > 0 && rect.height > 0 &&
         ev.clientX >= rect.left && ev.clientX <= rect.right &&
         ev.clientY >= rect.top && ev.clientY <= rect.bottom;
       state.pointerInside = inside;
 
-      if (inside && !state.dragging) {
+      if (inside) {
         const nx = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
         const ny = ((ev.clientY - rect.top) / rect.height) * 2 - 1;
         state.hoverX = Math.max(-1, Math.min(1, nx));
         state.hoverY = Math.max(-1, Math.min(1, ny));
-
-        if (state.mode === 'panorama' && !isInteractiveTarget(ev.target)) {
-          const picked = pickPanoramaAt(ev.clientX, ev.clientY);
-          applyHoverHighlight(picked.primaryId, picked.candidateIds);
+        if (state.mode === 'panorama') {
+          state.pickDirty = !isInteractiveTarget(ev.target);
         }
-      } else if (!state.dragging && state.hoveredId && !isInteractiveTarget(ev.target)) {
-        applyHoverHighlight('', []);
-      }
-
-      if (!state.dragging) return;
-      if (state.activePointerId !== null && ev.pointerId !== state.activePointerId) return;
-      const dx = ev.clientX - state.lastX;
-      const dy = ev.clientY - state.lastY;
-      state.lastX = ev.clientX;
-      state.lastY = ev.clientY;
-      if (Math.hypot(ev.clientX - state.dragStartX, ev.clientY - state.dragStartY) > 5) {
-        state.dragMoved = true;
-        state.userMovedCamera = true;
-      }
-      const maxYaw = state.mode === 'panorama' ? Math.PI * 2 : 0.92;
-      if (state.mode === 'panorama') {
-        state.targetYaw -= dx * 0.0062;
-        state.targetPitch = Math.max(0.12, Math.min(1.18, state.targetPitch + dy * 0.0046));
       } else {
-        state.targetYaw = Math.max(-maxYaw, Math.min(maxYaw, state.targetYaw - dx * 0.0052));
-        state.targetPitch = Math.max(-0.08, Math.min(0.68, state.targetPitch + dy * 0.0042));
+        state.pickDirty = false;
+        if (state.hoveredId && state.hoverSource === 'stage' && !isInteractiveTarget(ev.target)) {
+          scheduleHoverClear(140);
+        }
       }
     }
 
@@ -1535,9 +1615,13 @@
         return;
       }
       const wasClick = state.dragging && !state.dragMoved;
+      const wasDrag = state.dragging && state.dragMoved;
       releaseDrag();
+      if (wasDrag) {
+        state.pickCooldownUntil = performance.now() + 140;
+      }
       if (wasClick && state.mode === 'panorama' && ev && !isInteractiveTarget(ev.target)) {
-        const picked = pickPanoramaAt(ev.clientX, ev.clientY);
+        const picked = pickPanoramaAt(ev.clientX, ev.clientY, getHostRect(false));
         if (picked.primaryId && cb.onClickNode) {
           cb.onClickNode(picked.primaryId, picked.candidateIds);
         }
@@ -1551,18 +1635,29 @@
       releaseDrag();
     }
 
-    function onPointerLeave() {
+    function onPointerLeave(ev) {
       state.hoverX = 0;
       state.hoverY = 0;
       state.pointerInside = false;
+      state.pickDirty = false;
       if (state.dragging && !state.pointerCaptureHeld) {
         releaseDrag();
+      }
+      // If pointer transitions straight into the docked right rail, keep the hovered pillar focused so its action buttons stay clickable!
+      if (ev && isRightRailTarget(ev.relatedTarget)) {
+        cancelHoverClear();
+        return;
+      }
+      if (!state.dragging && state.hoveredId && state.hoverSource === 'stage') {
+        scheduleHoverClear(120);
       }
     }
 
     function onWindowBlur() {
       state.hoverX = 0;
       state.hoverY = 0;
+      state.pickDirty = false;
+      cancelHoverClear();
       releaseDrag();
     }
 
@@ -1578,13 +1673,17 @@
       const minR = state.mode === 'panorama' ? 11.5 : 9.0;
       const maxR = state.mode === 'panorama' ? 48.0 : 23.5;
       state.userMovedCamera = true;
+      state.pickDirty = false;
+      state.pickCooldownUntil = performance.now() + 160;
       state.targetRadius = Math.max(minR, Math.min(maxR, state.targetRadius + ev.deltaY * 0.013));
     }
 
+    interactHost.addEventListener('pointerenter', onPointerEnter, { passive: true });
     interactHost.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerup', onPointerUp, { passive: true });
     window.addEventListener('pointercancel', onPointerCancel, { passive: true });
+    window.addEventListener('scroll', onWindowScroll, { passive: true });
     interactHost.addEventListener('pointercancel', onPointerCancel, { passive: true });
     interactHost.addEventListener('lostpointercapture', onPointerCancel, { passive: true });
     interactHost.addEventListener('pointerleave', onPointerLeave, { passive: true });
@@ -1743,6 +1842,7 @@
       const nextShort = h < 480;
       state.width = w;
       state.height = h;
+      state.hostRectDirty = true;
       if (stageEl) {
         stageEl.classList.toggle('is-compact-hud', w < 1100);
       }
@@ -1840,6 +1940,18 @@
 
       renderer.render(scene, camera);
       if (state.mode === 'panorama') {
+        if (state.pickDirty && !state.dragging && now >= state.pickCooldownUntil && (now - state.lastPickMs >= 32)) {
+          state.pickDirty = false;
+          state.lastPickMs = now;
+          if (state.pointerInside && !isInteractiveTarget(state.pointerTarget)) {
+            const picked = pickPanoramaAt(state.pointerClientX, state.pointerClientY, getHostRect(false));
+            if (picked.primaryId) {
+              applyHoverHighlight(picked.primaryId, picked.candidateIds, 'stage');
+            } else if (state.hoveredId && state.hoverSource === 'stage') {
+              scheduleHoverClear(180);
+            }
+          }
+        }
         emitProjectedOverlay(false);
       } else {
         syncCSS3DFrame(false);
@@ -1938,7 +2050,8 @@
         updatePanoramaTimeState(timeCursor, itemsUpdate, sectorsUpdate, lanesUpdate);
       },
       setHoveredNode(id) {
-        applyHoverHighlight(id || '', id ? [id] : []);
+        cancelHoverClear();
+        applyHoverHighlight(id || '', id ? [id] : [], id ? 'external' : '');
       },
       setPanels(panelSpecs) {
         state.panels = (panelSpecs || []).map((spec) => ({
@@ -2022,12 +2135,15 @@
       resize,
       destroy() {
         state.destroyed = true;
+        cancelHoverClear();
         releaseDrag();
         cancelAnimationFrame(rafId);
+        interactHost.removeEventListener('pointerenter', onPointerEnter);
         interactHost.removeEventListener('pointerdown', onPointerDown);
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
         window.removeEventListener('pointercancel', onPointerCancel);
+        window.removeEventListener('scroll', onWindowScroll);
         interactHost.removeEventListener('pointercancel', onPointerCancel);
         interactHost.removeEventListener('lostpointercapture', onPointerCancel);
         interactHost.removeEventListener('pointerleave', onPointerLeave);

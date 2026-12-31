@@ -65,6 +65,7 @@ class SourceConfig:
     max_items: int = 20
     tags: list[str] = field(default_factory=list)
     repo: str = ""
+    branch: str = ""
     channel: str = ""
     subreddit: str = ""
     extract_full_text: bool = False
@@ -83,6 +84,7 @@ class SourceConfig:
             max_items=max(1, min(int(value.get("max_items", 20)), 100)),
             tags=[str(tag)[:80] for tag in value.get("tags", []) if str(tag).strip()],
             repo=str(value.get("repo", "")).strip(),
+            branch=str(value.get("branch", "")).strip()[:120],
             channel=str(value.get("channel", "")).strip(),
             subreddit=str(value.get("subreddit", "")).strip(),
             extract_full_text=bool(value.get("extract_full_text", False)),
@@ -253,7 +255,7 @@ class Settings:
     aurelis_key_file: str = DEFAULT_AURELIS_KEY_FILE
     aurelis_model: str = DEFAULT_AURELIS_MODEL
     llm_enabled: bool = True
-    llm_max_items_per_run: int = 12
+    llm_max_items_per_run: int = 0
     llm_max_tokens: int = 3072
     request_timeout_seconds: float = 20.0
     max_items_per_run: int = 100
@@ -405,7 +407,7 @@ class Settings:
             aurelis_key_file=key_file,
             aurelis_model=model_name,
             llm_enabled=_env_bool("ARGUS_LLM_ENABLED", bool(raw.get("llm_enabled", True))),
-            llm_max_items_per_run=max(1, min(_env_int("ARGUS_LLM_MAX_ITEMS", int(raw.get("llm_max_items_per_run", 12))), 50)),
+            llm_max_items_per_run=max(0, min(_env_int("ARGUS_LLM_MAX_ITEMS", int(raw.get("llm_max_items_per_run", 0))), 500)),
             llm_max_tokens=max(1024, min(_env_int("ARGUS_LLM_MAX_TOKENS", int(raw.get("llm_max_tokens", 3072))), 8192)),
             request_timeout_seconds=float(os.getenv("ARGUS_REQUEST_TIMEOUT", raw.get("request_timeout_seconds", 20))),
             max_items_per_run=max(1, min(_env_int("ARGUS_MAX_ITEMS", int(raw.get("max_items_per_run", 100))), 500)),

@@ -67,8 +67,8 @@ sudo -u argus bash -c '
 
 确认 `/opt/argus/argus.config.json` 中：
 - `aurelis_key_file`: `"data/secrets/aurelis.key"`
-- `delivery.llm_provider`: `"aurelis"`
-- `delivery.daily_llm_call_cap`: 按预算设置（例如 `80` 或 `120`；注：这是请求次数上限，请同时在 Aurelis 控制台开启费用告警）
+- `delivery.llm_provider`: 若使用个人 Gemini Ultra 订阅选 `"agy_cli"`（并保持 `delivery.agy_fallback_to_aurelis: false` 以防限额/异常时自动回退到按量付费）；若使用按量 API 选 `"aurelis"` 并在 Aurelis 控制台开启费用告警
+- `delivery.daily_llm_call_cap`: 已取消每日调用上限保护（默认 `0` / 不拦截；公开展示站仅向访客展示主机策展快照，访客如需个性化 AI 分析须在 `/intel` 接入自有 Key）
 - **不要**在 VPS 的 systemd 配置中设置 `HTTP_PROXY` / `HTTPS_PROXY`（除非你确认需要）。
 
 先跑一次初始化采集与首份每日简报生成，确保 SQLite 与首份公开简报就绪：
@@ -153,4 +153,13 @@ curl -s https://你的域名/api/analytics/overview | grep -E '"(is_read|deliver
 
 # 5. 验证电脑关机后 VPS 独立持续采集：查看调度器日志
 sudo journalctl -u argus-scheduler -n 30 --no-pager
+
+# 6. 验证公开站 SEO 基础设施（robots.txt / sitemap.xml / feed.xml / SSR 页面 / OG 与 JSON-LD）
+curl -s https://你的域名/robots.txt
+curl -s https://你的域名/sitemap.xml | head -n 30
+curl -s https://你的域名/feed.xml | head -n 30
+curl -sI https://你的域名/api/analytics/overview | grep -i "x-robots-tag"   # 应含 noindex, nofollow
+curl -s https://你的域名/ | grep -E 'rel="canonical"|property="og:image"|application/ld\+json'
 ```
+
+> **SEO 规范域名建议**：在 `/etc/systemd/system/argus-public.service` 中设置 `Environment=ARGUS_PUBLIC_BASE_URL=https://你的域名`（或传 `--public-base-url https://你的域名`），可永久锁定 `canonical`、`hreflang`、`og:image`、`sitemap.xml` 与 `feed.xml` 的规范域名，并彻底免疫 Host 头缓存投毒。上线后将 `https://你的域名/sitemap.xml` 提交至 Google Search Console 与 Bing Webmaster Tools。

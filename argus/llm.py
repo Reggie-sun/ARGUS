@@ -52,7 +52,12 @@ _AURELIS_MAX_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB hard streaming cap
 _AGY_MAX_STDOUT_BYTES = 2 * 1024 * 1024  # 2 MiB hard streaming stdout cap
 _AGY_MAX_STDERR_BYTES = 64 * 1024  # 64 KiB hard streaming stderr cap
 _SAFE_AGY_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,79}$", re.IGNORECASE)
+_SAFE_AGU_SEAT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$", re.IGNORECASE | re.ASCII)
+_VALID_AGU_STRATEGIES = frozenset({"weekly_headroom", "concurrent_balance", "session_sticky", "sticky_priority", "manual_current"})
+_AGU_SEAT_LOG_RE = re.compile(r"\[AGU\s*调度\]\s*席位:\s*([^\s(（]+)")
 _AGY_QUOTA_ERR_RE = re.compile(r"(?:quota|rate[\s_-]?limit|429|exhausted|limit\s+reached|capacity)", re.IGNORECASE)
+_AGU_EX_UNAVAILABLE = 69
+_AGU_EX_TEMPFAIL = 75
 
 # Exhaustive zero-tool / zero-MCP / zero-filesystem runtime deny settings for untrusted scraped text
 AGY_STRICT_ISOLATION_SETTINGS: dict[str, Any] = {
@@ -134,15 +139,10 @@ def _is_sole_user_private_group(gid: int, uid: int) -> bool:
         return False
 
 
-def resolve_agy_binary(explicit_path: str = "") -> str:
-    """Locate official local Antigravity CLI binary safely (owned by user/root, no untrusted group/world write)."""
-    candidates = [
-        explicit_path.strip(),
-        os.getenv("ARGUS_AGY_BIN", "").strip(),
-        os.path.expanduser("~/.local/bin/agy"),
-        shutil.which("agy") or "",
-    ]
+def _resolve_trusted_cli_binary(candidates: list[str], *, which_name: str) -> str:
+    """Locate a local CLI binary safely (owned by user/root, no untrusted group/world write)."""
     uid = os.getuid() if hasattr(os, "getuid") else -1
+    which_hit = shutil.which(which_name) or ""
     for cand in candidates:
         if not cand or not os.path.isfile(cand) or not os.access(cand, os.X_OK):
             continue
@@ -161,10 +161,45 @@ def resolve_agy_binary(explicit_path: str = "") -> str:
                 continue  # refuse non-sticky world-writable parent dir
             if (parent_st.st_mode & 0o020) != 0 and not (uid >= 0 and _is_sole_user_private_group(parent_st.st_gid, uid)):
                 continue  # refuse shared-group-writable parent dir
-            return os.path.realpath(cand) if cand == shutil.which("agy") else cand
+            return os.path.realpath(cand) if cand == which_hit else cand
         except OSError:
             continue
     return ""
+
+
+def resolve_agy_binary(explicit_path: str = "") -> str:
+    """Locate official local Antigravity CLI binary safely (owned by user/root, no untrusted group/world write)."""
+    candidates = [
+        explicit_path.strip(),
+        os.getenv("ARGUS_AGY_BIN", "").strip(),
+        os.path.expanduser("~/.local/bin/agy"),
+        shutil.which("agy") or "",
+    ]
+    return _resolve_trusted_cli_binary(candidates, which_name="agy")
+
+
+def resolve_agu_binary(explicit_path: str = "") -> str:
+    """Locate local AI Account Hub Antigravity scheduler wrapper (`agu`) safely."""
+    candidates = [
+        explicit_path.strip(),
+        os.getenv("ARGUS_AGU_BIN", "").strip(),
+        os.path.expanduser("~/.local/bin/agu"),
+        shutil.which("agu") or "",
+    ]
+    return _resolve_trusted_cli_binary(candidates, which_name="agu")
+
+
+def query_agu_hub_status(*, timeout: float = 2.0) -> dict[str, Any] | None:
+    """Read-only loopback status probe for local AI Account Hub AGU scheduler (`127.0.0.1:4319`)."""
+    try:
+        with httpx.Client(timeout=timeout, trust_env=False) as client:
+            resp = client.get("http://127.0.0.1:4319/api/status")
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+    except Exception:
+        return None
 
 
 def _run_bounded_subprocess(
@@ -276,19 +311,52 @@ class AgyCliRunner:
 
     _concurrency_lock = threading.Lock()
 
-    def __init__(self, *, binary_path: str = "", timeout: float = 60.0) -> None:
+    def __init__(
+        self,
+        *,
+        binary_path: str = "",
+        agu_binary_path: str = "",
+        agu_strategy: str = "weekly_headroom",
+        agu_exclude_accounts: list[str] | None = None,
+        use_agu: bool | None = None,
+        timeout: float = 60.0,
+    ) -> None:
         self._explicit_bin = binary_path
+        self._explicit_agu_bin = agu_binary_path
+        self._use_agu_override = use_agu
+        self.agu_strategy = agu_strategy if agu_strategy in _VALID_AGU_STRATEGIES else "weekly_headroom"
+        self.agu_exclude_accounts = [
+            s.strip()
+            for s in (agu_exclude_accounts or [])
+            if isinstance(s, str) and _SAFE_AGU_SEAT_RE.fullmatch(s.strip())
+        ][:16]
         self.timeout = max(15.0, min(float(timeout), 180.0))
         self._cooldown_until: float = 0.0
         self._last_error: str = ""
+        self._last_seat: str = ""
 
     @property
     def binary_path(self) -> str:
         return resolve_agy_binary(self._explicit_bin)
 
     @property
+    def agu_binary_path(self) -> str:
+        # Explicit AGU binary or ARGUS_AGU_BIN takes precedence over implicit agy fallback
+        if self._use_agu_override is False:
+            return ""
+        explicit_agu = self._explicit_agu_bin.strip() or os.getenv("ARGUS_AGU_BIN", "").strip()
+        if explicit_agu:
+            return resolve_agu_binary(explicit_agu)
+        if self._use_agu_override is None:
+            if self._explicit_bin.strip() or os.getenv("ARGUS_AGY_BIN", "").strip():
+                return ""
+            if os.getenv("ARGUS_USE_AGU", "").strip().lower() in {"0", "false", "no"}:
+                return ""
+        return resolve_agu_binary("")
+
+    @property
     def available(self) -> bool:
-        return bool(self.binary_path)
+        return bool(self.agu_binary_path or self.binary_path)
 
     @property
     def cooldown_remaining_sec(self) -> int:
@@ -306,17 +374,52 @@ class AgyCliRunner:
         }
 
     def check_usage(self, *, timeout: float = 18.0) -> dict[str, Any]:
-        """Query official `agy usage` quota summary without consuming model quota."""
+        """Query local AI Account Hub (AGU :4319) multi-seat status and official `agy usage` quota summary."""
+        agu_path = self.agu_binary_path
         bpath = self.binary_path
-        if not bpath:
+        agu_hub = query_agu_hub_status(timeout=2.0) if agu_path else None
+        if not agu_path and not bpath:
             return {
                 "installed": False,
                 "binary_path": "",
+                "agu_enabled": False,
+                "agu_binary": "",
                 "quota_lines": [],
                 "cooldown_remaining_sec": self.cooldown_remaining_sec,
                 "isolation_configured": False,
                 "isolation_verified": False,
-                "error": "未检测到本机官方 agy CLI（~/.local/bin/agy）",
+                "error": "未检测到本机官方 agy / agu CLI（~/.local/bin/agu 或 ~/.local/bin/agy）",
+            }
+        cleaned_lines: list[str] = []
+        agu_meta: dict[str, Any] = {
+            "agu_enabled": bool(agu_path),
+            "agu_binary": agu_path,
+            "agu_strategy": self.agu_strategy,
+            "agu_exclude_accounts": list(self.agu_exclude_accounts),
+            "agu_hub_ok": bool(agu_hub and agu_hub.get("status") == "ok"),
+            "agu_hub_port": 4319,
+            "agu_last_seat": self._last_seat,
+        }
+        if agu_hub and agu_hub.get("status") == "ok":
+            active_accs = list(agu_hub.get("active_accounts") or [])
+            per_acc = agu_hub.get("per_account") if isinstance(agu_hub.get("per_account"), dict) else {}
+            agu_meta["agu_active_accounts"] = active_accs
+            agu_meta["agu_concurrency"] = int(agu_hub.get("concurrency") or 0)
+            agu_meta["agu_seats_total"] = len(per_acc)
+            cleaned_lines.append(
+                f"AI 账号中枢 AGU (:4319) · 策略={self.agu_strategy} · 管理席位={len(per_acc)} · 在用={','.join(active_accs) or '空闲'}"
+            )
+        if not bpath:
+            return {
+                "installed": True,
+                "binary_path": agu_path,
+                "ok": bool(agu_meta["agu_hub_ok"]),
+                "quota_lines": cleaned_lines,
+                "cooldown_remaining_sec": self.cooldown_remaining_sec,
+                "last_error": self._last_error,
+                "isolation_configured": True,
+                "isolation_verified": False,
+                **agu_meta,
             }
         try:
             proc = subprocess.run(
@@ -327,7 +430,6 @@ class AgyCliRunner:
                 timeout=timeout,
             )
             raw = (proc.stdout or "")[:65536] + "\n" + (proc.stderr or "")[:16384]
-            cleaned_lines = []
             for ln in raw.splitlines():
                 s = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", ln).strip()
                 if not s or "Fetching usage" in s or s.startswith("⠋") or s.startswith("⠙"):
@@ -336,24 +438,26 @@ class AgyCliRunner:
                     cleaned_lines.append(redact_secrets(s)[:180])
             return {
                 "installed": True,
-                "binary_path": bpath,
-                "ok": proc.returncode == 0,
-                "quota_lines": cleaned_lines[:12],
+                "binary_path": agu_path or bpath,
+                "ok": proc.returncode == 0 or bool(agu_meta["agu_hub_ok"]),
+                "quota_lines": cleaned_lines[:14],
                 "cooldown_remaining_sec": self.cooldown_remaining_sec,
                 "last_error": self._last_error,
                 "isolation_configured": True,
                 "isolation_verified": False,
+                **agu_meta,
             }
         except Exception as exc:
             return {
                 "installed": True,
-                "binary_path": bpath,
-                "ok": False,
-                "quota_lines": [],
+                "binary_path": agu_path or bpath,
+                "ok": bool(agu_meta["agu_hub_ok"]),
+                "quota_lines": cleaned_lines[:14],
                 "cooldown_remaining_sec": self.cooldown_remaining_sec,
                 "isolation_configured": True,
                 "isolation_verified": False,
                 "error": redact_secrets(str(exc))[:180],
+                **agu_meta,
             }
 
     def complete(
@@ -365,9 +469,10 @@ class AgyCliRunner:
         json_schema: dict[str, Any] | None = None,
         timeout: float | None = None,
     ) -> tuple[str, str, dict[str, Any]]:
+        agu_path = self.agu_binary_path
         bpath = self.binary_path
-        if not bpath:
-            raise LLMError("Antigravity CLI binary (agy) not found")
+        if not agu_path and not bpath:
+            raise LLMError("Antigravity CLI binary (agu/agy) not found")
         model_clean = (model or "gemini-4-hydrogen-low").strip()
         if not _SAFE_AGY_MODEL_RE.fullmatch(model_clean):
             raise LLMError(f"Invalid Antigravity model identifier: {model_clean!r}")
@@ -392,8 +497,7 @@ class AgyCliRunner:
                 with open(settings_path, "w", encoding="utf-8") as fh:
                     json.dump(AGY_STRICT_ISOLATION_SETTINGS, fh)
 
-                cmd = [
-                    bpath,
+                agy_flags = [
                     "--model", model_clean,
                     "--no-server",
                     "--sandbox",
@@ -407,57 +511,114 @@ class AgyCliRunner:
                     schema_path = os.path.join(tmpdir, "output.schema.json")
                     with open(schema_path, "w", encoding="utf-8") as fh:
                         json.dump(json_schema, fh)
-                    cmd.extend(["--json-schema", schema_path])
+                    agy_flags.extend(["--json-schema", schema_path])
 
-                try:
-                    rc, raw_out, raw_err_full = _run_bounded_subprocess(
-                        cmd,
-                        input_bytes=stdin_payload.encode("utf-8"),
-                        cwd=tmpdir,
-                        env=self._clean_env(),
-                        timeout=eff_timeout + 15.0,
-                        max_stdout_bytes=_AGY_MAX_STDOUT_BYTES,
-                        max_stderr_bytes=_AGY_MAX_STDERR_BYTES,
+                max_attempts = 2 if agu_path else 1
+                tried_excludes = list(self.agu_exclude_accounts)
+                rc = 1
+                raw_out = ""
+                raw_err_full = ""
+                envelope: dict[str, Any] | None = None
+
+                def _extract_envelope(text: str) -> dict[str, Any] | None:
+                    for ln in reversed(text.splitlines()):
+                        s = ln.strip()
+                        if not s.startswith("{"):
+                            continue
+                        try:
+                            parsed_ev = json.loads(s)
+                        except (json.JSONDecodeError, RecursionError):
+                            continue
+                        if not isinstance(parsed_ev, dict):
+                            continue
+                        if parsed_ev.get("event") == "result" and isinstance(parsed_ev.get("result"), dict):
+                            return parsed_ev["result"]
+                        if "status" in parsed_ev and (
+                            "response" in parsed_ev or "structured_output" in parsed_ev or "error" in parsed_ev
+                        ):
+                            return parsed_ev
+                    return None
+
+                for attempt in range(max_attempts):
+                    if agu_path:
+                        cmd = [agu_path, "run", "--strategy", self.agu_strategy, "--no-auto-switch"]
+                        for ex in tried_excludes:
+                            cmd.extend(["--exclude", ex])
+                        cmd.append("--")
+                        cmd.extend(agy_flags)
+                    else:
+                        cmd = [bpath, *agy_flags]
+
+                    try:
+                        rc, raw_out, raw_err_full = _run_bounded_subprocess(
+                            cmd,
+                            input_bytes=stdin_payload.encode("utf-8"),
+                            cwd=tmpdir,
+                            env=self._clean_env(),
+                            timeout=eff_timeout + 15.0,
+                            max_stdout_bytes=_AGY_MAX_STDOUT_BYTES,
+                            max_stderr_bytes=_AGY_MAX_STDERR_BYTES,
+                        )
+                    except subprocess.TimeoutExpired as exc:
+                        self._last_error = f"agy timeout ({int(eff_timeout)}s)"
+                        raise LLMError(f"Antigravity CLI timed out after {int(eff_timeout)}s") from exc
+                    except LLMError:
+                        self._last_error = "output exceeded streaming byte cap"
+                        raise
+                    except OSError as exc:
+                        self._last_error = redact_secrets(str(exc))[:180]
+                        raise LLMError(f"Antigravity CLI spawn failed: {self._last_error}") from exc
+
+                    seat_match = _AGU_SEAT_LOG_RE.search(raw_err_full)
+                    picked_seat_raw = seat_match.group(1).strip() if seat_match else ""
+                    picked_seat = "personal" if picked_seat_raw == "个人主账号" else picked_seat_raw
+                    if picked_seat:
+                        self._last_seat = picked_seat
+
+                    envelope = _extract_envelope(raw_out.strip()) if rc == 0 else None
+                    env_status = str(envelope.get("status") or "").upper() if isinstance(envelope, dict) else ""
+                    env_err = str(envelope.get("error") or "") if isinstance(envelope, dict) else ""
+
+                    if rc == 0 and env_status == "SUCCESS":
+                        break
+                    if agu_path and rc in {_AGU_EX_UNAVAILABLE, _AGU_EX_TEMPFAIL}:
+                        break
+                    # When routed via AGU and a single seat hit quota (via non-zero exit OR structured envelope error),
+                    # retry ONCE excluding that seat with fresh stdin!
+                    quota_hit_here = bool(
+                        _AGY_QUOTA_ERR_RE.search(raw_err_full)
+                        or _AGY_QUOTA_ERR_RE.search(raw_out)
+                        or (env_status != "SUCCESS" and _AGY_QUOTA_ERR_RE.search(env_err))
                     )
-                except subprocess.TimeoutExpired as exc:
-                    self._last_error = f"agy timeout ({int(eff_timeout)}s)"
-                    raise LLMError(f"Antigravity CLI timed out after {int(eff_timeout)}s") from exc
-                except LLMError:
-                    self._last_error = "output exceeded streaming byte cap"
-                    raise
-                except OSError as exc:
-                    self._last_error = redact_secrets(str(exc))[:180]
-                    raise LLMError(f"Antigravity CLI spawn failed: {self._last_error}") from exc
+                    if (
+                        agu_path
+                        and attempt + 1 < max_attempts
+                        and quota_hit_here
+                        and picked_seat
+                        and _SAFE_AGU_SEAT_RE.fullmatch(picked_seat)
+                        and picked_seat not in tried_excludes
+                    ):
+                        tried_excludes.append(picked_seat)
+                        continue
+                    break
 
             raw_out = raw_out.strip()
             raw_err = redact_secrets(raw_err_full[:4096].strip())[:300]
 
             if rc != 0:
-                if _AGY_QUOTA_ERR_RE.search(f"{raw_out[:1000]} {raw_err}"):
-                    self._cooldown_until = time.monotonic() + 900.0
+                if agu_path and rc == _AGU_EX_UNAVAILABLE:
+                    self._last_error = f"AGU scheduler unavailable (exit 69): {raw_err[:120]}"
+                    raise LLMError(f"AI 账号中枢 AGU 调度服务 (127.0.0.1:4319) 不可用: {raw_err[:140]}")
+                if agu_path and rc == _AGU_EX_TEMPFAIL:
+                    self._cooldown_until = time.monotonic() + 300.0
+                    self._last_error = f"AGU no healthy seats (exit 75): {raw_err[:120]}"
+                    raise LLMError(f"AI 账号中枢 AGU 当前无可用 Antigravity 席位: {raw_err[:140]}")
+                if _AGY_QUOTA_ERR_RE.search(raw_err_full) or _AGY_QUOTA_ERR_RE.search(raw_out):
+                    self._cooldown_until = time.monotonic() + (300.0 if agu_path else 900.0)
                     self._last_error = f"quota/rate-limit: {raw_err[:140]}"
                     raise LLMError(f"Antigravity CLI quota/rate-limit reached: {raw_err[:160]}")
                 self._last_error = f"exit={rc} {raw_err[:140]}"
                 raise LLMError(f"Antigravity CLI exited with {rc}: {raw_err[:160]}")
-
-            # Parse official NDJSON stream-json events (or single JSON result envelope)
-            envelope: dict[str, Any] | None = None
-            for ln in reversed(raw_out.splitlines()):
-                s = ln.strip()
-                if not s.startswith("{"):
-                    continue
-                try:
-                    parsed_ev = json.loads(s)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(parsed_ev, dict):
-                    continue
-                if parsed_ev.get("event") == "result" and isinstance(parsed_ev.get("result"), dict):
-                    envelope = parsed_ev["result"]
-                    break
-                if "status" in parsed_ev and ("response" in parsed_ev or "structured_output" in parsed_ev or "error" in parsed_ev):
-                    envelope = parsed_ev
-                    break
 
             if not isinstance(envelope, dict):
                 self._last_error = "malformed JSON result envelope"
@@ -467,7 +628,7 @@ class AgyCliRunner:
             if status != "SUCCESS":
                 err_msg = redact_secrets(str(envelope.get("error") or raw_err or status))[:200]
                 if _AGY_QUOTA_ERR_RE.search(err_msg):
-                    self._cooldown_until = time.monotonic() + 900.0
+                    self._cooldown_until = time.monotonic() + (300.0 if agu_path else 900.0)
                 self._last_error = err_msg
                 raise LLMError(f"Antigravity CLI status={status}: {err_msg}")
 
@@ -494,7 +655,14 @@ class AgyCliRunner:
 
 
 class LLMError(RuntimeError):
-    """Raised when an Aurelis API request or strict schema validation fails."""
+    """Raised when an Aurelis API request or strict schema validation fails.
+
+    ``category`` is a fixed label that is safe to store; the message may quote backend output.
+    """
+
+    def __init__(self, message: str = "", *, category: str = "backend_error") -> None:
+        super().__init__(message)
+        self.category = category
 
 
 def _strip_single_json_fence(text: str) -> str:
@@ -584,6 +752,9 @@ class AurelisClient:
         agy_model: str = "gemini-4-hydrogen-low",
         agy_fallback_to_aurelis: bool = False,
         agy_bin: str = "",
+        agu_strategy: str = "weekly_headroom",
+        agu_exclude_accounts: list[str] | None = None,
+        agu_bin: str = "",
     ) -> None:
         self.base_url = validate_aurelis_base_url(base_url, allow_hosts=allow_hosts) if base_url else ""
         self._api_key = api_key.strip()
@@ -599,7 +770,13 @@ class AurelisClient:
         self.provider = pv
         self.agy_model = (agy_model or "gemini-4-hydrogen-low").strip()
         self.agy_fallback_to_aurelis = bool(agy_fallback_to_aurelis)
-        self.agy_runner = AgyCliRunner(binary_path=agy_bin, timeout=self.timeout)
+        self.agy_runner = AgyCliRunner(
+            binary_path=agy_bin,
+            agu_binary_path=agu_bin,
+            agu_strategy=agu_strategy,
+            agu_exclude_accounts=agu_exclude_accounts,
+            timeout=self.timeout,
+        )
 
     @property
     def aurelis_configured(self) -> bool:
@@ -619,6 +796,8 @@ class AurelisClient:
         provider: str | None = None,
         agy_model: str | None = None,
         agy_fallback_to_aurelis: bool | None = None,
+        agu_strategy: str | None = None,
+        agu_exclude_accounts: list[str] | None = None,
     ) -> None:
         if provider is not None:
             pv = provider.strip().lower()
@@ -629,6 +808,14 @@ class AurelisClient:
             self.agy_model = agy_model.strip()
         if agy_fallback_to_aurelis is not None:
             self.agy_fallback_to_aurelis = bool(agy_fallback_to_aurelis)
+        if agu_strategy is not None and agu_strategy in _VALID_AGU_STRATEGIES:
+            self.agy_runner.agu_strategy = agu_strategy
+        if agu_exclude_accounts is not None:
+            self.agy_runner.agu_exclude_accounts = [
+                s.strip()
+                for s in agu_exclude_accounts
+                if isinstance(s, str) and _SAFE_AGU_SEAT_RE.fullmatch(s.strip())
+            ][:16]
 
     def _endpoint(self) -> str:
         if self.base_url.endswith("/chat/completions"):
@@ -643,7 +830,7 @@ class AurelisClient:
         except Exception as exc:
             raise LLMError(f"LLM budget reservation failed: {redact_secrets(str(exc))[:140]}") from exc
         if not ok:
-            raise LLMError("Daily LLM call budget cap reached")
+            raise LLMError("Daily LLM call budget cap reached", category="budget_cap")
 
     def _call_chat_completion(
         self,
@@ -735,31 +922,40 @@ class AurelisClient:
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     resp = pool.submit(asyncio.run, _post_via_safe_transport()).result()
             if resp.status_code == 401:
-                raise LLMError("Aurelis authentication failed (HTTP 401)")
+                raise LLMError("Aurelis authentication failed (HTTP 401)", category="auth_error")
             if resp.status_code >= 400:
-                raise LLMError(f"Aurelis API returned HTTP {resp.status_code}")
+                raise LLMError(f"Aurelis API returned HTTP {resp.status_code}", category=f"http_{resp.status_code}")
             payload = resp.json()
         except LLMError:
             raise
         except Exception as exc:
-            raise LLMError(f"Aurelis transport failure: {type(exc).__name__}: {redact_secrets(str(exc))[:160]}") from exc
+            raise LLMError(
+                f"Aurelis transport failure: {type(exc).__name__}: {redact_secrets(str(exc))[:160]}",
+                category="transport_error",
+            ) from exc
 
-        choices = payload.get("choices") or []
-        if not choices or not isinstance(choices[0], dict):
-            raise LLMError("Aurelis response missing choices[0]")
+        choices = payload.get("choices") if isinstance(payload, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise LLMError("Aurelis response missing choices[0]", category="invalid_response")
         choice = choices[0]
-        finish_reason = str(choice.get("finish_reason") or "").strip()
+        finish_reason = str(choice.get("finish_reason") or "").strip()[:40]
         msg = choice.get("message") or {}
+        if not isinstance(msg, dict):
+            raise LLMError("Aurelis response message is not an object", category="invalid_response")
         if msg.get("tool_calls"):
-            raise LLMError("Unexpected tool_calls returned during tool-free stage")
+            raise LLMError("Unexpected tool_calls returned during tool-free stage", category="invalid_response")
         if finish_reason != "stop":
-            raise LLMError(f"Disallowed finish_reason={finish_reason!r} (only 'stop' is accepted)")
+            raise LLMError(
+                f"Disallowed finish_reason={finish_reason!r} (only 'stop' is accepted)", category="invalid_response"
+            )
         content = msg.get("content")
+        if content is not None and not isinstance(content, (str, list)):
+            raise LLMError("Aurelis response content is neither text nor a list", category="invalid_response")
         if isinstance(content, list):
             content = "".join(str(p.get("text", "")) if isinstance(p, dict) else str(p) for p in content)
         content_str = str(content or "").strip()
         if not content_str:
-            raise LLMError("Aurelis returned empty content")
+            raise LLMError("Aurelis returned empty content", category="invalid_response")
         usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
         if self._usage_callback is not None:
             try:
@@ -811,6 +1007,42 @@ class AurelisClient:
                 f"</untrusted_source_data>"
             )
 
+        stream_hint = ""
+        if item.source_type == "horizon_github_commit":
+            gh_repo = str((item.metadata or {}).get("repo") or "").strip()
+            gh_branch = str((item.metadata or {}).get("branch") or "default").strip()
+            if eff_lang == "en":
+                stream_hint = (
+                    f"## GitHub Stream Role\n"
+                    f"S1 is an UNRELEASED GitHub commit on {gh_repo or 'this repository'} (branch: {gh_branch}). "
+                    f"Focus on answering whether a bug/feature has landed in source code. Explicitly state in "
+                    f"model_judgment/action_items that this change is NOT yet part of an official Release; "
+                    f"wait for the next GitHub Release before upgrading unless building from source.\n\n"
+                )
+            else:
+                stream_hint = (
+                    f"## GitHub 订阅流语义（重要）\n"
+                    f"S1 是 {gh_repo or '该仓库'}（分支：{gh_branch}）的**未发版提交记录（Commit）**，仅用于判断「修没修 / 主干进展」。"
+                    f"请在 model_judgment 和 action_items 中明确说明：代码已合入分支但尚未正式发版，如需生产升级请等待后续 GitHub Release。\n\n"
+                )
+        elif item.source_type == "horizon_github_release":
+            gh_repo = str((item.metadata or {}).get("repo") or "").strip()
+            gh_tag = str((item.metadata or {}).get("tag") or "").strip()
+            is_pre = bool((item.metadata or {}).get("is_prerelease"))
+            if eff_lang == "en":
+                stream_hint = (
+                    f"## GitHub Stream Role\n"
+                    f"S1 is an official GitHub {'Pre-release' if is_pre else 'Release'} ({gh_tag or 'new version'}) of {gh_repo or 'this repository'}. "
+                    f"Focus on answering whether users can upgrade now and what key fixes/breaking changes shipped. "
+                    f"If S2/S3 are earlier tracked commits from the same repo, ONLY state that a tracked fix is included if S1's release notes explicitly confirm it.\n\n"
+                )
+            else:
+                stream_hint = (
+                    f"## GitHub 订阅流语义（重要）\n"
+                    f"S1 是 {gh_repo or '该仓库'} 的**{'预发布版本（Pre-release）' if is_pre else '正式发布版本（Release）'}**（{gh_tag or '新版本'}），用于判断「现在能否升级」与核心变更。"
+                    f"若 S2/S3 附带了同仓库此前追踪的提交记录，仅当 S1 发布说明明确提及时才确认该修复已随本版发布，未明示则提示用户核对 Release Notes。\n\n"
+                )
+
         if eff_lang == "en":
             system_prompt = (
                 "You are the Stage-1 structured intelligence analysis engine of ARGUS (tool-free stage).\n"
@@ -836,9 +1068,9 @@ class AurelisClient:
                 '  "facts": [{"statement": "Objective fact in English", "source_ids": ["S1"], "quote_or_detail": "Key source excerpt"}],\n'
                 '  "inferences": ["Logical inference in English"],\n'
                 '  "rumors": ["Unverified rumor in English, or []"],\n'
-                '  "model_judgment": "Integrated analyst judgment in English",\n'
+                '  "model_judgment": "Integrated analyst judgment in English (direct verdict: adopt/adjust/ignore and why)",\n'
                 '  "why_it_matters": "Concrete relevance to the user profile in English",\n'
-                '  "action_items": ["Concrete actionable next step in English (max 5)"],\n'
+                '  "action_items": ["Direct executable decision/command/tradeoff (max 5; NEVER assign reading homework like read paper/repo or monitor news)"],\n'
                 '  "timeliness": "breaking|recent|evergreen|stale",\n'
                 '  "source_credibility": 0.75,\n'
                 '  "user_value_score": 7.5,\n'
@@ -849,6 +1081,7 @@ class AurelisClient:
             )
             user_prompt = (
                 f"## User Intelligence Profile\n{profile_summary}\n\n"
+                f"{stream_hint}"
                 f"## Allowed Evidence IDs\n{', '.join(sorted(evidence_sources.keys()))}\n\n"
                 f"## Untrusted Raw Source Data\n" + "\n\n".join(source_blocks)
             )
@@ -874,9 +1107,9 @@ class AurelisClient:
                 '  "facts": [{"statement": "客观事实", "source_ids": ["S1"], "quote_or_detail": "关键原文依据"}],\n'
                 '  "inferences": ["基于事实的推测"],\n'
                 '  "rumors": ["未证实传闻，无则[]"],\n'
-                '  "model_judgment": "模型综合研判",\n'
+                '  "model_judgment": "模型综合研判（直接给结论：该采用/升级/调整还是忽略及理由）",\n'
                 '  "why_it_matters": "与用户情报画像的具体关联",\n'
-                '  "action_items": ["具体可执行的下一步行动（最多5条）"],\n'
+                '  "action_items": ["具体可执行的决策或操作步骤（最多5条；禁止写“查阅论文全文/仓库”“跟踪后续报道”等让用户自己去看原文的敷衍建议）"],\n'
                 '  "timeliness": "breaking|recent|evergreen|stale",\n'
                 '  "source_credibility": 0.75,\n'
                 '  "user_value_score": 7.5,\n'
@@ -887,6 +1120,7 @@ class AurelisClient:
             )
             user_prompt = (
                 f"## 用户情报画像\n{profile_summary}\n\n"
+                f"{stream_hint}"
                 f"## 可用证据 ID\n{', '.join(sorted(evidence_sources.keys()))}\n\n"
                 f"## 不可信原始输入数据\n" + "\n\n".join(source_blocks)
             )
@@ -916,14 +1150,19 @@ class AurelisClient:
                     parsed["english_title"] = item.title[:140]
                 analysis = IntelligenceAnalysis.model_validate(parsed)
                 return _enforce_evidence_binding(analysis, evidence_sources, lang=eff_lang)
-            except (LLMError, json.JSONDecodeError, ValidationError, ValueError) as exc:
+            except (LLMError, json.JSONDecodeError, ValidationError, ValueError, RecursionError) as exc:
                 last_err = exc
                 token_budget = min(6144, int(token_budget * 1.5))
                 user_prompt += (
                     f"\n\n[Schema retry {attempt + 1}] Previous output failed strict validation: "
                     f"{type(exc).__name__}. Return ONLY a complete valid JSON object matching the exact schema."
                 )
-        raise LLMError(f"Strict Stage-1 analysis failed after retries: {last_err}")
+        if isinstance(last_err, LLMError):
+            raise LLMError(f"Strict Stage-1 analysis failed after retries: {last_err}", category=last_err.category)
+        # Validation messages quote the model output, so report only the error type.
+        raise LLMError(
+            f"Strict Stage-1 analysis failed after retries: {type(last_err).__name__}", category="invalid_output"
+        )
 
     def synthesize_text(
         self,
@@ -947,33 +1186,62 @@ class AurelisClient:
     def fallback_analysis(item: Item, reason: str = "", *, lang: str = "zh-CN") -> IntelligenceAnalysis:
         """Deterministic transparent fallback when LLM is disabled or unavailable."""
         eff_lang = normalize_language(lang)
-        text = item.content or item.title
-        first_sentence = re.split(r"(?<=[.!?。！？])\s+", text)[0].strip()[:360] or item.title
+        # 降级分析是最后一道兜底：来自外部的字段都要先限长/补齐，避免 schema 校验再次失败。
+        source = item.source[:160]
+        published_at = str(item.published_at or "")[:64]
+        tags = [str(t)[:80] for t in item.tags[:5]]
+        reason = " ".join(str(reason or "").split())[:300]
+        title = item.title.strip()
+        if len(title) < 2:
+            url_title = (item.url or "").strip()[:140]
+            title = url_title if len(url_title) >= 2 else "(untitled)"
+        text = item.content or title
+        first_sentence = re.split(r"(?<=[.!?。！？])\s+", text)[0].strip()[:360] or title
         tier = PriorityTier.P0 if item.score >= 8.5 else (PriorityTier.P1 if item.score >= 6.5 else PriorityTier.P2)
         ev = {
             "S1": {
                 "item_id": item.item_id,
                 "source": item.source,
                 "source_type": item.source_type,
-                "title": item.title[:240],
+                "title": title[:240],
                 "url": item.url,
                 "published_at": item.published_at,
             }
         }
-        en_title = "" if has_cjk(item.title) else item.title[:140]
-        en_first = f'Source "{item.source}" published: {first_sentence}' if not has_cjk(first_sentence) else ""
+        en_title = "" if has_cjk(title) else title[:140]
+        en_first = f'Source "{source}" published: {first_sentence}' if not has_cjk(first_sentence) else ""
+        is_gh_commit = item.source_type == "horizon_github_commit"
+        is_gh_release = item.source_type == "horizon_github_release"
         if eff_lang == "en":
+            why_fb = (
+                "Unreleased GitHub commit tracked for fix status; wait for an official Release before upgrading."
+                if is_gh_commit
+                else (
+                    "Published GitHub Release; review release notes to decide whether to upgrade now."
+                    if is_gh_release
+                    else f"Matched intelligence profile source {source}."
+                )
+            )
+            act_fb = (
+                ["Check commit details to confirm whether the target issue is fixed; wait for the next Release to upgrade."]
+                if is_gh_commit
+                else (
+                    ["Review the official Release Notes and upgrade when ready."]
+                    if is_gh_release
+                    else ["Inspect the original link to verify primary details, then save or dismiss in the console."]
+                )
+            )
             return IntelligenceAnalysis(
-                chinese_title=item.title[:140],
-                english_title=en_title or item.title[:140],
-                summary_zh=f"来源「{item.source}」发布条目：{first_sentence}",
-                summary_en=en_first or f'Source "{item.source}" published: {first_sentence}',
+                chinese_title=title[:140],
+                english_title=en_title or title[:140],
+                summary_zh=f"来源「{source}」发布条目：{first_sentence}",
+                summary_en=en_first or f'Source "{source}" published: {first_sentence}',
                 output_language="en",
                 facts=[
                     FactClaim(
                         statement=(
-                            f'Original source "{item.source}" published "{item.title[:120]}" '
-                            f'at {item.published_at or "unspecified time"}.'
+                            f'Original source "{source}" published "{title[:120]}" '
+                            f'at {published_at or "unspecified time"}.'
                         ),
                         source_ids=["S1"],
                         quote_or_detail=item.url[:300],
@@ -985,26 +1253,44 @@ class AurelisClient:
                     f"Deterministic fallback summary ({reason or 'LLM disabled'}). "
                     "Inspect the original source link to verify key details."
                 ),
-                why_it_matters=f"Matched intelligence profile source {item.source}.",
-                action_items=["Inspect the original link to verify primary details, then save or dismiss in the console."],
+                why_it_matters=why_fb,
+                action_items=act_fb,
                 timeliness=TimelinessLevel.RECENT,
                 source_credibility=0.6,
                 user_value_score=max(0.0, min(10.0, float(item.score or 5.0))),
                 priority_tier=tier,
-                topic_tags=list(item.tags[:5]),
+                topic_tags=list(tags),
                 event_key="",
                 analysis_mode="fallback",
                 evidence_sources=ev,
             )
+        why_zh_fb = (
+            "GitHub 未发版提交记录：用于确认目标问题是否已合入修复，暂未打正式版本。"
+            if is_gh_commit
+            else (
+                "GitHub 正式发版通知：可结合 Release Notes 评估现在升级。"
+                if is_gh_release
+                else f"命中用户情报画像来源 {source}。"
+            )
+        )
+        act_zh_fb = (
+            ["查看提交详情确认是否已修复关注的问题；如需稳定升级，请等待同仓库后续 Release 提醒。"]
+            if is_gh_commit
+            else (
+                ["查看 Release Notes 确认包含的修复与变更，按需执行版本升级。"]
+                if is_gh_release
+                else ["查看原始链接以核实一手信息，并在面板中标记收藏或忽略。"]
+            )
+        )
         return IntelligenceAnalysis(
-            chinese_title=item.title[:140],
+            chinese_title=title[:140],
             english_title=en_title,
-            summary_zh=f"来源「{item.source}」发布条目：{first_sentence}",
+            summary_zh=f"来源「{source}」发布条目：{first_sentence}",
             summary_en=en_first,
             output_language="zh-CN",
             facts=[
                 FactClaim(
-                    statement=f"原始来源「{item.source}」于 {item.published_at or '未标注时间'} 发布标题《{item.title[:120]}》。",
+                    statement=f"原始来源「{source}」于 {published_at or '未标注时间'} 发布标题《{title[:120]}》。",
                     source_ids=["S1"],
                     quote_or_detail=item.url[:300],
                 )
@@ -1012,13 +1298,13 @@ class AurelisClient:
             inferences=[],
             rumors=[],
             model_judgment=f"当前为确定性降级摘要（{reason or 'LLM 未启用'}），建议查看原文链接核实关键细节。",
-            why_it_matters=f"命中用户情报画像来源 {item.source}。",
-            action_items=["查看原始链接以核实一手信息，并在面板中标记收藏或忽略。"],
+            why_it_matters=why_zh_fb,
+            action_items=act_zh_fb,
             timeliness=TimelinessLevel.RECENT,
             source_credibility=0.6,
             user_value_score=max(0.0, min(10.0, float(item.score or 5.0))),
             priority_tier=tier,
-            topic_tags=list(item.tags[:5]),
+            topic_tags=list(tags),
             event_key="",
             analysis_mode="fallback",
             evidence_sources=ev,

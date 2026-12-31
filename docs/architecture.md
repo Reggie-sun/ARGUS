@@ -24,7 +24,7 @@ flowchart LR
    - 当宿主机 DNS 返回真实公网 IP 时，单次解析后校验全部 A/AAAA 记录并做 **IP Pinning + Host/SNI 保留**防 DNS Rebinding；
    - 当检测到系统 DNS 返回 `198.18.0.0/15` 合成地址时，**fail-closed** 通过 TLS DNS-over-HTTPS（`1.1.1.1` / `dns.google`）核验真实权威 A/AAAA 记录，任一非公网 IP 或空解析即阻断；
    - 全部面向公网/不可信来源的出站请求（含 Horizon 采集器、网页 Diff、Hunter 探测、外部 Webhook、远端 `ntfy` 与 LLM 请求）强制经由 `SafeAsyncTransport`，关闭自动重定向（`follow_redirects=False`）、逐跳校验（跨源剥离 `Authorization`/`Cookie`）与流式体积上限；
-   - **可信通知端点例外**：本机/同栈自托管 `ntfy`（`127.0.0.1` / `localhost` / Docker 服务名 `ntfy`）使用独立的 `trust_env=False, follow_redirects=False` HTTP 客户端；可选 `Apprise` 通道先做协议白名单（`ALLOWED_APPRISE_SCHEMES`）及 HTTP 等价协议的公网 IP 预检，再由 `apprise` 库执行实际发送。
+   - **可信通知端点例外**：本机/同栈自托管 `ntfy`（`127.0.0.1` / `localhost` / Docker 服务名 `ntfy`）使用独立的 `trust_env=False, follow_redirects=False` HTTP 客户端；可选 `Apprise` 通道先做协议白名单（`ALLOWED_APPRISE_SCHEMES`）及公网 IP 校验；`json`/`ntfy`/`gotify` 类由 `SafeAsyncTransport` 发送，其余由 `apprise` 库发送（不跟随重定向，`bark` 与 `mailto` 的主机在发送前同样校验；`bark` 发送时会再次解析域名，仍有 DNS 重绑定窗口）。
 2. **两阶段 Prompt Injection 隔离（`argus/llm.py`）**：
    - 所有抓取文本经过控制字符清洗和边界标签转义后，包裹在 `<untrusted_source_data source_id="S1">` 中；
    - **Stage-1 完全禁用外部工具**，仅做严格 Pydantic JSON Schema 抽取，检查 `finish_reason`（`length`/`content_filter`/`tool_calls`）与空内容，禁止宽松 `{...}` 切片；

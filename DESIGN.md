@@ -1,20 +1,26 @@
 ---
 name: "ARGUS Global Intelligence Command Center"
-description: "Event-centric personal intelligence command center with dual dark Situation Room and light Editorial Brief themes, offline Apache ECharts analytics, and clickable source-bound evidence inspection."
+description: "Event-centric personal intelligence command center with dual Split-Tone Tactical Studio (machined charcoal command shell + warm architectural stone reading surface) and Obsidian Command Deck (full dark situation room) themes, offline Apache ECharts analytics, and clickable source-bound evidence inspection."
 colors:
-  primary: "#0B0F17"
-  on-primary: "#F1F5F9"
-  accent: "#0EA5E9"
-  on-accent: "#06101B"
-  surface: "#111827"
-  surface-subtle: "#172033"
-  text-primary: "#E6EDF7"
-  text-secondary: "#94A3B8"
-  border: "#25324B"
-  danger: "#EF4444"
+  primary: "#080B10"
+  on-primary: "#E8EEF7"
+  accent: "#38BDF8"
+  on-accent: "#04101B"
+  surface: "#0F141D"
+  surface-subtle: "#141C28"
+  text-primary: "#E8EEF7"
+  text-secondary: "#98A9C2"
+  border: "#1D2738"
+  danger: "#F43F5E"
   warning: "#F59E0B"
-  success: "#10B981"
+  success: "#34D399"
   info: "#38BDF8"
+  shell-bg: "#0D1118"
+  shell-elev: "#131A24"
+  shell-cta: "#E2B86B"
+  stone-canvas: "#ECECE9"
+  stone-surface: "#F9F9F7"
+  stone-ink: "#181715"
 typography:
   display:
     fontFamily: "'IBM Plex Sans', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif"
@@ -66,7 +72,7 @@ components:
 - **Surface Mode**: `Operate` (with `Read` comfort inside the Evidence Inspector Drawer and Deep Research reader).
 - **Creative North Star**: **"Pragmatic Intelligence Desk"** — disciplined tactical clarity inspired by WorldMonitor's calm density and OpenCTI's event-to-evidence pivoting, completely free of sci-fi neon clichés or SaaS marketing bloat.
 - **Tone & Restraint**: Every pixel earns its place by answering four decisions within 10 seconds: (1) What changed right now? (2) Why does it matter to my 10 profile directions? (3) What is verified fact vs inference/rumor? (4) What action or radar adjustment should I take next?
-- **Primary Action**: One primary button in the top command bar — **`立即采集`** (triggers a full SSRF-safe Radar + Webpage Watch + Aurelis analysis cycle). All secondary controls use neutral or ghost styling.
+- **Primary Action**: One prominent primary button in the top command bar per mode — **`立即采集`** in private operator mode (subtle cyan action button alongside the secondary personal-desk shortcut), and **`登录 · 专属情报台`** in public read-only showcase mode (warm brass-gold in Split-Tone light / cyan in Obsidian dark, where `立即采集` is hidden). All secondary controls use neutral or ghost styling.
 - **Information Priorities (Reading Order)**:
   1. Actionable Decision Strip (4 clickable KPIs separating Regular Signals, LLM Deep Analysis, Webpage Sentinel diffs, and Hunter Candidates)
   2. Today's Decision Queue + Credibility × Value Decision Matrix (defaulting to LLM-analyzed signals; clicking any row or dot opens the Right-Hand Evidence Inspector)
@@ -82,16 +88,11 @@ components:
 All tokens in the YAML frontmatter map 1:1 to CSS custom properties in `argus/static/styles.css` (`--bg-canvas`, `--bg-surface`, `--bg-subtle`, `--bg-elevated`, `--text-primary`, `--text-secondary`, `--text-muted`, `--border-subtle`, `--border-strong`, `--accent`, `--accent-ink`, `--accent-soft`, `--p0`, `--p1`, `--p2`, `--fact`, `--inference`, `--rumor`, `--judgment`, `--radius-*`, `--space-*`). No hardcoded hex colors in component rules.
 
 ## 3. Color System
-- **Palette Character**: Slate-charcoal tactical neutrality in Dark Mode (Situation Room) and crisp warm-stone editorial clarity in Light Mode (Research Brief). Color is strictly semantic: cyan/sky for primary interactive accent and current selection, crimson for P0 urgent/danger, amber for P1 important/warning, emerald for verified facts/healthy delivery, violet for model judgment.
-- **Dark Theme (`[data-theme="dark"]` / `@media (prefers-color-scheme: dark)`)**:
-  - Canvas `#0B0F17`, Surface `#111827`, Subtle `#172033`, Hover `#1E293B`
-  - Text Primary `#E6EDF7` (contrast > 13:1 on surface), Text Secondary `#9FB0C7` (contrast > 6.5:1), Border `#25324B`
-  - Accent `#38BDF8` (large/icon/accent ink on dark, contrast > 8.5:1), Primary CTA fill `#0EA5E9` with `#06101B` ink (contrast > 7.4:1)
-- **Light Theme (`[data-theme="light"]` / `@media (prefers-color-scheme: light)`)**:
-  - Canvas `#F4F6F9`, Surface `#FFFFFF`, Subtle `#EEF2F7`, Hover `#E2E8F0`
-  - Text Primary `#0F172A` (contrast > 15:1 on white), Text Secondary `#475569` (contrast > 6.8:1), Border `#CBD5E1`
-  - Accent `#0369A1` (contrast > 5.8:1 on white), Primary CTA fill `#0369A1` with `#FFFFFF` ink (contrast > 5.8:1)
-- **Chart Palette (ECharts)**: Shared theme-aware token bridge read from computed CSS variables on init and theme switch so canvas charts match both Light and Dark themes seamlessly.
+- **Palette Character**: Dual-mode flagship visual worlds jointly chosen by Gemini + Codex to eliminate sterile cold-white B2B admin templates (`#F3F6FA`/`#FFFFFF`) while avoiding sci-fi neon clichés:
+  1. **Split-Tone Tactical Studio (`:root` default / `[data-theme="light"]`)**: Machined charcoal-obsidian top command shell (`#0D1118` / `#141A24`, strictly <= 18% desktop viewport height) paired with a low-glare **Architectural Mineral Stone** analytical surface (`#ECECE9` canvas, `#E4E3DF` recessed filter rail, `#F9F9F7` warm-neutral alabaster panels, `#D7D6CF` hairlines, `#181715` deep ink). Warm brass-gold CTA (`#E2B86B` with `#14110A` ink, contrast > 9.5:1) anchors flagship primary actions in the dark command bar, while editorial cobalt (`#0F4C81`), crimson (`#B91C1C`), ochre (`#9A4D09`), slate-teal (`#1D5B79`), and forest emerald (`#166534`) carry semantic signals on mineral stone.
+  2. **Obsidian Command Deck (`[data-theme="dark"]` / `@media (prefers-color-scheme: dark)` when unset, seamless with `4D 全息`)**: Deep calibrated obsidian canvas (`#080B10`), machined charcoal deck (`#0F141D`), subtle surface (`#141C28`), hover (`#1A2434`), selected (`#131F30`), etched borders (`#1D2738` / `#2E3E57`), platinum ink (`#E8EEF7`, contrast > 14:1), secondary (`#98A9C2`, contrast > 7.3:1), instrument cyan (`#38BDF8`) and primary CTA `#0EA5E9` with `#04101B` ink (contrast > 7.5:1), signal crimson P0 (`#FB7185`), amber P1 (`#FBBF24`), steel P2 (`#60A5FA`), emerald verified (`#34D399`).
+- **Unified Across Surfaces**: Both `/` (Situation Room & Public Showcase) and `/intel` (Personal Intelligence Desk) share identical Split-Tone Tactical Studio + Obsidian Command Deck token contracts and sync via `localStorage['argus-theme']` + `argus_theme` cookie.
+- **Chart Palette (ECharts)**: Shared theme-aware token bridge read from computed CSS variables on init and theme switch (`--chart-plot-bg`, `--chart-zone-fill`, `--chart-zone-border`, `--chart-dot-halo`, `--chart-callout-*`, `--chart-grid`, `--chart-axis`, `--chart-text`). Decision Matrix applies deterministic `item_id`-hashed bee-swarm micro-jitter (`<= ±0.016`) on discrete credibility bands while preserving exact raw credibility in tooltips and synchronized accessible data tables.
 
 ## 4. Typography & Hierarchy
 - **Font Pairing**: Self-hosted `IBM Plex Sans` (`argus/static/fonts/`) paired with system CJK `'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif` for all UI headings, controls, labels, and prose; self-hosted `IBM Plex Mono` strictly reserved for timestamps, scores, IDs, hashes, and tabular numeric metrics (`font-variant-numeric: tabular-nums`).
@@ -130,17 +131,19 @@ All tokens in the YAML frontmatter map 1:1 to CSS custom properties in `argus/st
 - **Buttons**: Minimum `34px` height on desktop, `>= 44px` touch target height on `<= 768px` viewports; fixed `min-width` during loading so layout never shifts; distinct `default`, `hover`, `active`, `focus-visible` (`2px solid var(--accent)`, `2px` offset), and `disabled` states.
 - **Navigation**: Single horizontal topbar with semantic `<nav aria-label="主工作区">`, active tab indicated by tonal pill fill + high-contrast text (never a 2px colored underline). On `<= 768px`, wraps cleanly without horizontal overflow and maintains `>= 44px` tap targets.
 - **Inputs & Filters**: Native `<input>`, `<select>` with explicit `<label>` or `aria-label`, matching surface tokens, `44px` height on touch viewports.
-- **List Rows & Tables**: Clean 1px bottom dividers (`--border-subtle`) instead of stacked bordered boxes; hover tonal shift; selected row marked with tonal highlight + crisp check/indicator glyph (NEVER a colored left border bar).
+- **List Rows & Tables**: Clean 1px bottom dividers (`--border-subtle`) instead of stacked bordered boxes; hover tonal shift; selected row marked with tonal highlight (NEVER a colored left border bar). Decision Queue rows use a **de-badged 3-tier typographic hierarchy** (`[Tier tag] + bold headline + tabular score` / `2-line why-it-matters summary` / `single low-noise monospace metadata row` with inline evidence check, concise topic labels, clickable cluster fold indicator, and hover/focus operator triage controls; full match-weight breakdown lives in hover tooltips and the Evidence Inspector Drawer).
+- **Telemetry Strip (`#kpiStrip`)**: Seamless horizontal multi-cell architectural readout strip (`gap: 0`, crisp 1px internal vertical dividers, compact height, inline 3-segment proportional P0/P1/P2 bar on cell 1) replacing sparse floating white KPI boxes.
 - **Evidence Inspector Drawer**: `<aside role="dialog" aria-modal="true" aria-labelledby="drawerTitle">`, closes on `Esc` or backdrop click, restores focus to the triggering element on close.
-- **Chart Panels**: Each chart card has a clear title, honest scope caption (sample size `n=...`, exclusions), chart mode/scope toggle, and an accessible `数据表` toggle rendering an exact synchronized semantic `<table>` for keyboard & screen-reader users.
+- **Chart Panels**: Each chart card has a clear title, honest scope caption, an on-demand `? 评分依据` explainability disclosure (keeping raw formula prose out of the hero header while preserving full operator transparency), chart mode/scope toggles, a linked bottom Active-Node Inspection Dock synced to hover/selection, and an accessible `数据表` toggle rendering an exact synchronized semantic `<table>`.
 
 ## 7. Motion & Micro-Interactions
 - **Tokens**: `--dur-fast: 140ms`, `--dur-normal: 220ms`, `--ease-out: cubic-bezier(0.2, 0.8, 0.2, 1)`.
 - **Rules**: Animate only `transform` and `opacity` (drawer slide, subtle hover states, toast entrance). Zero page-load staggered animations; zero infinite ambient pulses; ECharts Force Graph stops layout settling smoothly so nodes stay stationary for reading. Full `@media (prefers-reduced-motion: reduce)` disable rule.
 
 ## 8. Responsive Rules
-- **Breakpoints**: `390px` (mobile), `768px` (tablet), `1440px` (desktop), `1920px` (wide).
-- **Rules**: Zero horizontal overflow down to `320px`; `grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr))` intrinsic grids; `overflow-wrap: anywhere` + `min-width: 0` on all flex/grid children; `>= 44x44px` interactive targets with `>= 8px` spacing on `<= 768px` viewports.
+- **Breakpoints**: `320px` (narrow reflow floor), `390px` (mobile), `768px` (tablet), `1440px` (desktop), `1920px` (wide).
+- **Mobile Shell (`<= 768px`)**: On `/`, the sticky top command bar collapses to a compact 2-row shell (`~113px`–`119px` total height down to `320px`: Row 1 holds Brand + Search/Tools Drawer toggle + Language + Theme + single mode-bound Primary CTA; Row 2 holds a single-row horizontally scrollable `.main-nav` workspace rail with scroll-snap and right edge fade mask; secondary controls expand cleanly on tap via `#mobileToolsToggleBtn` and auto-close on navigation, search submit, outside click, or `Esc`). On `/intel`, the sticky topbar collapses to a single `~58px` row (`ARGUS` + Menu toggle + Theme + single Primary CTA) with a collapsible navigation/account tray (`#intelMobileMenuBtn`) and scrollable `100dvh` login modal. Drawers expand full-bleed (`100vw`) with `env(safe-area-inset-*)` padding, `overscroll-behavior: contain`, and background scroll lock (`body.has-open-overlay` / `body.has-open-modal`).
+- **Rules**: Zero horizontal overflow down to `320px`; `grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr))` intrinsic grids; `2x2` KPI telemetry grid on `341px`–`1120px` in BOTH private and public showcase modes (collapsing to `1fr` at `<= 340px`); `16px` minimum font-size on mobile inputs/selects/textareas to prevent iOS Safari auto-zoom; `overflow-wrap: anywhere` + `min-width: 0` on all flex/grid children; `>= 44x44px` interactive targets (including citation badges, range scrubbers, and table links) with `>= 8px` spacing and `touch-action: manipulation` on `<= 768px` viewports.
 
 ## 9. Accessibility Rules (WCAG 2.2 AA)
 - **Contrast**: All body text & placeholders `>= 4.5:1`; large headings, icons, and control borders `>= 3:1` in BOTH Dark and Light themes.

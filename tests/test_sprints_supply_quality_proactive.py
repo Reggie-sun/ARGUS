@@ -239,16 +239,16 @@ def test_persistent_llm_backfill_queue_daily_cap_and_backoff(tmp_path: Path) -> 
             analysis_mode="llm",
         )
 
-    # Cap at 1 call -> MUST upgrade higher-priority P0 item first and leave it_lo in backlog!
+    # Batch size 1 -> MUST upgrade higher-priority P0 item first and leave it_lo in backlog (daily cap removed)!
     with (
         patch.object(pipe, "_enrich_thin_content_async", new=AsyncMock()),
         patch.object(pipe.llm, "analyze_item", side_effect=fake_analyze),
         patch.object(pipe.dispatcher, "flush_async", new=AsyncMock()),
     ):
-        res = asyncio.run(pipe.run_llm_backfill_async(batch_size=8, daily_call_cap=1))
+        res = asyncio.run(pipe.run_llm_backfill_async(batch_size=1, daily_call_cap=1))
 
     assert res["upgraded"] == 1
-    assert res["cap_reached"] is True
+    assert res["cap_reached"] is False
     assert res["remaining_backlog"] == 1
     assert res["usage"]["calls"] == 1
     assert res["usage"]["backfill_calls"] == 1

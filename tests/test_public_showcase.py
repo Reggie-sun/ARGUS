@@ -745,3 +745,164 @@ def test_public_snapshot_survives_readonly_dir_with_zero_writers_and_cf_proxy_mo
     with pytest.raises(RuntimeError, match="corrupted"):
         Store(db_path).export_public_snapshot(snap_path)
     assert snap_path.read_bytes() == prev_bytes
+
+
+def test_public_showcase_scrubs_internal_fallback_quota_and_console_copy(tmp_path: Path) -> None:
+    """Verify legacy ZH/EN fallback items with internal daily-cap or console-action copy are scrubbed across
+    both exported snapshots and un-scrubbed legacy DBs, without clobbering real LLM judgments."""
+    settings, db_path, _ids = _seed_showcase_db(tmp_path)
+    store = Store(db_path)
+    now = utc_now()
+    fb_zh = Item(
+        item_id="pub-fallback-zh",
+        source="Google AI Studio",
+        source_type="rss",
+        title="AI Studio Gemini 2.5 Update",
+        url="https://ai.google.dev/news/update",
+        content="Raw body",
+        published_at=now,
+        collected_at=now,
+        tags=["frontier-labs"],
+        score=7.2,
+        priority_tier="P1",
+        cluster_id="evt-fallback-zh",
+        summary="AI Studio released an update.",
+        analysis={
+            "analysis_mode": "fallback",
+            "chinese_title": "AI Studio 发布更新",
+            "summary_zh": "来源「Google AI Studio」发布条目：AI Studio released an update.",
+            "output_language": "zh-CN",
+            "model_judgment": "当前为确定性降级摘要（已达今日 LLM 调用上限（80 次），已自动降级本机免费摘要），建议查看原文链接核实关键细节。",
+            "action_items": ["查看原始链接以核实一手信息，并在面板中标记收藏或忽略。"],
+        },
+    )
+    fb_en = Item(
+        item_id="pub-fallback-en",
+        source="Anthropic News",
+        source_type="rss",
+        title="Anthropic Releases Claude Update",
+        url="https://anthropic.com/news/claude-update",
+        content="Raw body",
+        published_at=now,
+        collected_at=now,
+        tags=["frontier-labs"],
+        score=7.1,
+        priority_tier="P1",
+        cluster_id="evt-fallback-en",
+        summary="Anthropic released a Claude update.",
+        analysis={
+            "analysis_mode": "fallback",
+            "chinese_title": "Anthropic Releases Claude Update",
+            "english_title": "Anthropic Releases Claude Update",
+            "summary_en": 'Source "Anthropic News" published: Anthropic released a Claude update.',
+            "output_language": "en",
+            "model_judgment": "Deterministic fallback summary (Daily LLM call cap (80) reached — queued for local fallback). Inspect the original source link to verify key details.",
+            "action_items": ["Inspect the original link to verify primary details, then save or dismiss in the console."],
+        },
+    )
+    real_llm_quota_news = Item(
+        item_id="pub-llm-quota-news",
+        source="OpenAI News",
+        source_type="rss",
+        title="OpenAI Raises API Rate Limit and Call Cap",
+        url="https://openai.com/news/api-rate-limit",
+        content="Raw body",
+        published_at=now,
+        collected_at=now,
+        tags=["frontier-labs", "openai"],
+        score=8.3,
+        priority_tier="P0",
+        cluster_id="evt-llm-quota-news",
+        summary="OpenAI raised enterprise API call limits.",
+        analysis={
+            "analysis_mode": "llm",
+            "chinese_title": "OpenAI 上调企业 API 调用上限",
+            "summary_zh": "OpenAI 宣布大幅提高企业级 API 每日调用上限。",
+            "output_language": "zh-CN",
+            "model_judgment": "官方正式上调 API 调用上限，直接利好高并发生产部署。",
+            "action_items": ["核对现有 API 限流配置并评估扩容空间。"],
+        },
+    )
+    for it in (fb_zh, fb_en, real_llm_quota_news):
+        store.upsert_item(it)
+
+    cfg_file = tmp_path / "cfg-fb.json"
+    cfg_file.write_text(json.dumps({"db_path": str(db_path)}))
+
+    # 1. Direct un-scrubbed DB served by create_public_app MUST still sanitize fallback items at read time
+    raw_client = TestClient(create_public_app(str(cfg_file), db_path_override=db_path))
+    raw_zh = raw_client.get("/api/items/pub-fallback-zh")
+    assert raw_zh.status_code == 200
+    raw_zh_an = raw_zh.json()["analysis"]
+    assert "确定性降级摘要" not in raw_zh_an["model_judgment"]
+    assert "调用上限" not in raw_zh_an["model_judgment"]
+    assert raw_zh_an["action_items"] == ["查看原文链接以核实一手细节。"]
+
+    raw_en = raw_client.get("/api/items/pub-fallback-en")
+    assert raw_en.status_code == 200
+    raw_en_an = raw_en.json()["analysis"]
+    assert "Deterministic fallback summary" not in raw_en_an["model_judgment"]
+    assert "Daily LLM call cap" not in raw_en_an["model_judgment"]
+    assert raw_en_an["action_items"] == ["Open the original link to verify primary details."]
+
+    # Real LLM judgment mentioning "API 调用上限" MUST NOT be falsely clobbered!
+    raw_llm = raw_client.get("/api/items/pub-llm-quota-news")
+    assert raw_llm.status_code == 200
+    assert raw_llm.json()["analysis"]["model_judgment"] == "官方正式上调 API 调用上限，直接利好高并发生产部署。"
+
+    # Holo endpoint against un-scrubbed DB MUST contain and sanitize pub-fallback-zh
+    holo = raw_client.get("/api/analytics/holo")
+    assert holo.status_code == 200
+    holo_nodes = {n["item_id"]: n for n in holo.json().get("nodes") or []}
+    assert "pub-fallback-zh" in holo_nodes
+    assert "调用上限" not in holo_nodes["pub-fallback-zh"]["model_judgment"]
+    assert all("在面板中标记收藏或忽略" not in a for a in holo_nodes["pub-fallback-zh"]["action_items"])
+    assert "pub-llm-quota-news" in holo_nodes
+    assert "API 调用上限" in holo_nodes["pub-llm-quota-news"]["model_judgment"]
+
+    # 2. Exported public snapshot bytes MUST contain zero internal fallback/console markers
+    snap_path = tmp_path / "public" / "argus-public.sqlite3"
+    store.export_public_snapshot(snap_path)
+    raw_snap = snap_path.read_bytes()
+    assert "确定性降级摘要".encode("utf-8") not in raw_snap
+    assert "已达今日 LLM 调用上限".encode("utf-8") not in raw_snap
+    assert "在面板中标记收藏或忽略".encode("utf-8") not in raw_snap
+    assert b"Deterministic fallback summary" not in raw_snap
+    assert b"save or dismiss in the console" not in raw_snap
+
+
+def test_public_intel_redirect_and_method_guard(tmp_path):
+    db_path = tmp_path / "intel-redir.sqlite3"
+    store = Store(db_path)
+    cfg_file = tmp_path / "cfg-redir.json"
+    cfg_file.write_text(json.dumps({"db_path": str(db_path)}))
+
+    client = TestClient(create_public_app(str(cfg_file), db_path_override=db_path))
+    r1 = client.get("/intel", follow_redirects=False)
+    assert r1.status_code == 302
+    assert r1.headers.get("location") == "https://aurelisapi.com/intel"
+    assert "no-store" in (r1.headers.get("cache-control") or "").lower()
+
+    r2 = client.get("/intel/onboarding", follow_redirects=False)
+    assert r2.status_code == 302
+    assert r2.headers.get("location") == "https://aurelisapi.com/intel/onboarding"
+
+    # Public showcase strictly rejects non-GET/HEAD methods even on /intel
+    r_post = client.post("/intel", follow_redirects=False)
+    assert r_post.status_code == 405
+
+    # Untrusted ARGUS_INTEL_PORTAL_URL must fail-closed to canonical https://aurelisapi.com/intel
+    import os
+
+    old_env = os.environ.get("ARGUS_INTEL_PORTAL_URL")
+    try:
+        os.environ["ARGUS_INTEL_PORTAL_URL"] = "https://evil.example.com/phish"
+        c_evil = TestClient(create_public_app(str(cfg_file), db_path_override=db_path))
+        r_safe = c_evil.get("/intel", follow_redirects=False)
+        assert r_safe.status_code == 302
+        assert r_safe.headers.get("location") == "https://aurelisapi.com/intel"
+    finally:
+        if old_env is None:
+            os.environ.pop("ARGUS_INTEL_PORTAL_URL", None)
+        else:
+            os.environ["ARGUS_INTEL_PORTAL_URL"] = old_env

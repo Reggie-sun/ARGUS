@@ -2,12 +2,15 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#0B0F17" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0D1118" />
   <meta name="description" content="ARGUS 个人全球情报态势指挥台：可追溯分析、价值可信度矩阵、画像盲区诊断与闭环雷达管理" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261229-39" />
+  <link rel="preload" href="/static/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/static/fonts/ibm-plex-sans-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/static/styles.css?v=20261230-49" />
   <title>ARGUS 全球情报态势指挥台</title>
 </head>
 <body>
@@ -35,74 +38,105 @@
         </nav>
       </div>
 
-      <div class="topbar-controls">
-        <label class="sr-only" for="quickSearchInput" data-i18n="topbar.searchLabel">搜索情报</label>
-        <div class="search-field">
-          <svg class="icon-sm search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
-            <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.6" />
-            <path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-          </svg>
-          <input id="quickSearchInput" type="search" placeholder="搜索情报或信源" data-i18n-placeholder="topbar.searchPlaceholder" autocomplete="off" />
-          <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+      <div class="topbar-controls" id="topbarControls">
+        <div class="topbar-secondary-tools" id="topbarSecondaryTools">
+          <label class="sr-only" for="quickSearchInput" data-i18n="topbar.searchLabel">搜索情报</label>
+          <div class="search-field">
+            <svg class="icon-sm search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.6" />
+              <path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+            <input id="quickSearchInput" type="search" placeholder="搜索情报或信源" data-i18n-placeholder="topbar.searchPlaceholder" autocomplete="off" />
+            <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+          </div>
+
+          <label class="sr-only" for="corpusScopeSelect" data-i18n="topbar.scopeLabel">样本口径</label>
+          <select id="corpusScopeSelect" class="control-select" aria-label="样本口径" data-i18n-aria="topbar.scopeLabel">
+            <option value="signal" data-i18n="topbar.scopeSignal">常规情报</option>
+            <option value="signal_discovery" data-i18n="topbar.scopeSignalDiscovery">含 Hunter 发现</option>
+            <option value="active" data-i18n="topbar.scopeActive">全部结构化</option>
+            <option value="all" data-i18n="topbar.scopeAll">全库（含历史未分析）</option>
+          </select>
+
+          <button type="button" id="topbarChannelsBtn" class="btn-secondary btn-sm topbar-channels-btn" title="定制我的关注频道、屏蔽词、静音来源与每日模型预算">
+            <svg class="icon-sm" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+              <path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              <circle cx="9" cy="6" r="2.2" fill="var(--bg-elevated, #111827)" stroke="currentColor" stroke-width="1.6" />
+              <circle cx="15" cy="12" r="2.2" fill="var(--bg-elevated, #111827)" stroke="currentColor" stroke-width="1.6" />
+              <circle cx="11" cy="18" r="2.2" fill="var(--bg-elevated, #111827)" stroke="currentColor" stroke-width="1.6" />
+            </svg>
+            <span id="topbarChannelsLabel">定制关注</span>
+          </button>
+
+          <button type="button" id="topbarMobileQrBtn" class="btn-secondary btn-sm topbar-qr-btn" title="弹出手机扫码配对二维码" data-i18n-title="topbar.mobileQrTitle">
+            <svg class="icon-sm" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
+              <rect x="14" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
+              <rect x="3" y="14" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
+              <path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z" fill="currentColor" />
+            </svg>
+            <span data-i18n="topbar.mobileQr">手机扫码</span>
+          </button>
         </div>
 
-        <label class="sr-only" for="corpusScopeSelect" data-i18n="topbar.scopeLabel">样本口径</label>
-        <select id="corpusScopeSelect" class="control-select" aria-label="样本口径" data-i18n-aria="topbar.scopeLabel">
-          <option value="signal" data-i18n="topbar.scopeSignal">常规情报</option>
-          <option value="signal_discovery" data-i18n="topbar.scopeSignalDiscovery">含 Hunter 发现</option>
-          <option value="active" data-i18n="topbar.scopeActive">全部结构化</option>
-          <option value="all" data-i18n="topbar.scopeAll">全库（含历史未分析）</option>
-        </select>
+        <div class="topbar-quick-actions">
+          <button
+            type="button"
+            id="mobileToolsToggleBtn"
+            class="btn-icon mobile-tools-toggle"
+            aria-expanded="false"
+            aria-controls="topbarSecondaryTools"
+            aria-label="展开搜索与工具栏"
+            title="搜索、口径与工具"
+            data-i18n-aria="topbar.mobileToolsOpenAria"
+            data-i18n-title="topbar.mobileToolsTitle"
+          >
+            <svg class="icon-sm" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+              <circle cx="10.5" cy="10.5" r="6" stroke="currentColor" stroke-width="1.6" />
+              <path d="M15.2 15.2L20 20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              <path d="M18 5h3M18 9h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
 
-        <button type="button" id="topbarChannelsBtn" class="btn-secondary btn-sm topbar-channels-btn" title="定制我的关注频道、屏蔽词、静音来源与每日模型预算">
-          <svg class="icon-sm" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
-            <path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-            <circle cx="9" cy="6" r="2.2" fill="var(--bg-elevated, #111827)" stroke="currentColor" stroke-width="1.6" />
-            <circle cx="15" cy="12" r="2.2" fill="var(--bg-elevated, #111827)" stroke="currentColor" stroke-width="1.6" />
-            <circle cx="11" cy="18" r="2.2" fill="var(--bg-elevated, #111827)" stroke="currentColor" stroke-width="1.6" />
-          </svg>
-          <span id="topbarChannelsLabel">定制关注</span>
-        </button>
+          <button
+            type="button"
+            id="langToggleBtn"
+            class="btn-secondary btn-sm lang-toggle-btn"
+            data-i18n="topbar.langToggle"
+            data-i18n-title="topbar.langToggleTitle"
+            data-i18n-aria="topbar.langToggleAria"
+            title="Switch to English (切换英文界面与双语输出)"
+            aria-label="切换界面语言为英文"
+          >EN</button>
 
-        <button type="button" id="topbarMobileQrBtn" class="btn-secondary btn-sm topbar-qr-btn" title="弹出手机扫码配对二维码" data-i18n-title="topbar.mobileQrTitle">
-          <svg class="icon-sm" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
-            <rect x="3" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
-            <rect x="14" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
-            <rect x="3" y="14" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.6" />
-            <path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z" fill="currentColor" />
-          </svg>
-          <span data-i18n="topbar.mobileQr">手机扫码</span>
-        </button>
+          <button type="button" id="themeToggleBtn" class="btn-icon" aria-label="切换明暗主题" title="切换明暗主题" data-i18n-aria="topbar.themeTitle" data-i18n-title="topbar.themeTitle">
+            <svg id="themeIconSun" class="icon-sm" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="1.6" />
+              <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+            <svg id="themeIconMoon" class="icon-sm is-hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+              <path d="M20 14.5A8 8 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5Z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
 
-        <button
-          type="button"
-          id="langToggleBtn"
-          class="btn-secondary btn-sm lang-toggle-btn"
-          data-i18n="topbar.langToggle"
-          data-i18n-title="topbar.langToggleTitle"
-          data-i18n-aria="topbar.langToggleAria"
-          title="Switch to English (切换英文界面与双语输出)"
-          aria-label="切换界面语言为英文"
-        >EN</button>
+          <button type="button" id="collectBtn" class="btn-primary">
+            <span class="btn-label" data-i18n="topbar.collect">立即采集</span>
+          </button>
 
-        <button type="button" id="themeToggleBtn" class="btn-icon" aria-label="切换明暗主题" title="切换明暗主题" data-i18n-aria="topbar.themeTitle" data-i18n-title="topbar.themeTitle">
-          <svg id="themeIconSun" class="icon-sm" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
-            <circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="1.6" />
-            <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-          </svg>
-          <svg id="themeIconMoon" class="icon-sm is-hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
-            <path d="M20 14.5A8 8 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5Z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
+          <span id="publicShowcaseBadge" class="public-showcase-badge is-hidden" aria-label="公开只读展示模式">
+            <span class="public-live-dot" aria-hidden="true"></span>
+            <span id="publicShowcaseBadgeText">公开只读展示</span>
+          </span>
+        </div>
 
-        <button type="button" id="collectBtn" class="btn-primary">
-          <span class="btn-label" data-i18n="topbar.collect">立即采集</span>
-        </button>
-
-        <span id="publicShowcaseBadge" class="public-showcase-badge is-hidden" aria-label="公开只读展示模式">
-          <span class="public-live-dot" aria-hidden="true"></span>
-          <span id="publicShowcaseBadgeText">公开只读展示</span>
-        </span>
+        <a
+          id="topbarIntelLoginBtn"
+          class="btn-primary btn-sm topbar-intel-btn"
+          href="/intel"
+          title="登录 AURELIS，30 秒自动打造个人专属情报台（支持接入 AURELIS 或自有 API 网关）"
+        >
+          <span>登录 · 专属情报台</span>
+        </a>
       </div>
     </div>
   </header>
@@ -169,6 +203,23 @@
         <div class="kpi-skeleton" aria-hidden="true"></div>
       </div>
 
+      <!-- OVERALL JUDGMENT & CORE TRENDS (Directly visible above decision queue) -->
+      <section id="overviewSynthesisPanel" class="panel synthesis-panel" aria-labelledby="overviewSynthesisHeading">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <h2 id="overviewSynthesisHeading" class="panel-title" data-i18n="overview.synthesisHeading">总体判断与核心趋势</h2>
+            <span id="overviewSynthesisMeta" class="meta-caption">--</span>
+          </div>
+          <div class="panel-tools" id="overviewSynthesisTools">
+            <button type="button" id="overviewEditWorkCtxBtn" class="btn-secondary btn-sm" data-i18n="overview.editWorkCtx">填写 / 上传个人关注</button>
+            <button type="button" id="overviewRefreshSynthesisBtn" class="btn-ghost btn-sm" data-i18n="overview.refreshSynthesis">AI 深度重算</button>
+          </div>
+        </div>
+        <div id="overviewSynthesisBody" class="synthesis-body">
+          <div class="list-skeleton"></div>
+        </div>
+      </section>
+
       <div class="grid-primary">
         <!-- Left: Decision Queue -->
         <section class="panel panel-queue" aria-labelledby="queueHeading">
@@ -205,19 +256,22 @@
 
         <!-- Right: Quadrant Hero Chart + Webpage Diff Sentinel -->
         <div class="stack-col">
-          <section class="panel" aria-labelledby="quadrantHeading">
+          <section class="panel panel-matrix" aria-labelledby="quadrantHeading">
             <div class="panel-head">
               <div class="panel-title-wrap">
                 <h2 id="quadrantHeading" class="panel-title" data-i18n="overview.quadrantHeading">情报价值 × 模型可信度矩阵</h2>
                 <span id="quadrantCaption" class="meta-caption" data-i18n="overview.quadrantCaption">默认仅显示 LLM 精析信号</span>
               </div>
               <div class="panel-tools">
+                <button type="button" id="quadrantFormulaBtn" class="seg-btn" aria-expanded="false" aria-controls="quadrantFormulaNote">? 评分依据</button>
                 <button type="button" id="quadrantFallbackToggle" class="seg-btn" aria-pressed="false" data-i18n="overview.overlayFallback">叠加规则初筛</button>
                 <button type="button" class="seg-btn" data-table-toggle="quadrant" aria-pressed="false" data-i18n="overview.dataTable">数据表</button>
               </div>
             </div>
+            <div id="quadrantFormulaNote" class="quadrant-formula-note is-hidden" role="note"></div>
             <div id="quadrantChart" class="chart-box chart-md" role="img" aria-label="情报价值与模型可信度四象限散点图" data-i18n-aria="overview.quadrantAria"></div>
             <div id="quadrantTableWrap" class="a11y-table-wrap is-hidden"></div>
+            <div id="quadrantActiveDock" class="matrix-dock is-hidden" aria-live="polite"></div>
           </section>
 
           <section class="panel" id="sentinelSection" aria-labelledby="sentinelHeading">
@@ -633,14 +687,15 @@
             <select id="manualKindSelect" aria-label="监控源类型" data-i18n-aria="hunter.manualKindLabel">
               <option value="horizon_rss" data-i18n="hunter.kindRss">RSS / Atom</option>
               <option value="x_rss" data-i18n="hunter.kindX">X / Twitter (RSSHub / RSS 桥接)</option>
-              <option value="horizon_github_release" data-i18n="hunter.kindGh">GitHub Release</option>
+              <option value="horizon_github_release" data-i18n="hunter.kindGh">GitHub Releases（发版可升级提醒）</option>
+              <option value="horizon_github_commit" data-i18n="hunter.kindGhCommit">GitHub Commits（提交进展 · 修没修）</option>
               <option value="horizon_telegram" data-i18n="hunter.kindTg">Telegram 公开频道</option>
               <option value="webpage_watch" data-i18n="hunter.kindWatch">网页定价/政策哨兵</option>
             </select>
             <label class="sr-only" for="manualNameInput" data-i18n="hunter.manualNameLabel">名称</label>
             <input id="manualNameInput" type="text" placeholder="名称（选填）" data-i18n-placeholder="hunter.manualNamePlaceholder" />
             <label class="sr-only" for="manualTargetInput" data-i18n="hunter.manualTargetLabel">链接或仓库/频道</label>
-            <input id="manualTargetInput" type="text" placeholder="URL、owner/repo 或 @channel" data-i18n-placeholder="hunter.manualTargetPlaceholder" required />
+            <input id="manualTargetInput" type="text" placeholder="URL、owner/repo、owner/repo@branch 或 @channel" data-i18n-placeholder="hunter.manualTargetPlaceholder" required />
             <button type="submit" id="manualSourceBtn" class="btn-secondary" data-i18n="hunter.manualSubmit">校验并添加</button>
           </form>
           <div id="manualSourceMsg" class="inline-notice is-hidden" role="status"></div>
@@ -751,6 +806,10 @@
             <label class="facet-field">
               <span data-i18n="memory.setNtfyTopic">ntfy Topic</span>
               <input id="setNtfyTopicInput" type="text" placeholder="argus-intel" />
+            </label>
+            <label class="facet-field">
+              <span data-i18n="memory.setNtfyAuth">ntfy 令牌（选填）</span>
+              <input id="setNtfyAuthInput" type="password" placeholder="留空不改动" data-i18n-placeholder="memory.keepEmptyPlaceholder" autocomplete="new-password" />
             </label>
             <label class="facet-field settings-span2">
               <span data-i18n="memory.setWebhook">Webhook 地址（飞书 / 企微 / 自定义 HTTPS）</span>
@@ -1033,10 +1092,10 @@
 
   <div id="toast" class="toast is-hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/i18n.js?v=20261229-39" defer></script>
+  <script src="/static/i18n.js?v=20261230-49" defer></script>
   <script src="/static/vendor/echarts.min.js?v=5.6.0" defer></script>
   <script src="/static/vendor/three.min.js?v=0.170.0" defer></script>
-  <script src="/static/jarvis3d.js?v=20261229-39" defer></script>
-  <script src="/static/app.js?v=20261229-39" defer></script>
+  <script src="/static/jarvis3d.js?v=20261230-49" defer></script>
+  <script src="/static/app.js?v=20261230-49" defer></script>
 </body>
 </html>

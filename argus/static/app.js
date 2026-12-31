@@ -111,6 +111,8 @@
     selectedItemId: '',
     overview: null,
     overviewSeq: 0,
+    synthesisAutoDoneKeys: new Set(),
+    synthesisRefreshing: false,
     drawerSeq: 0,
     lastFocusBeforeDrawer: null,
     inFlight: new Set(),
@@ -121,6 +123,8 @@
       graph: null,
       sankey: null,
     },
+    quadrantResizeObserver: null,
+    quadrantResizeRaf: 0,
     exploreVisible: false,
     mobileQueueExpanded: false,
     streamItems: [],
@@ -156,6 +160,20 @@
     spatialRailFastKey: '',
     spatialRailListSig: '',
     spatialRailFocusSig: '',
+    spatialRailRowById: new Map(),
+    spatialRailActiveRowEl: null,
+    spatialPinActiveEl: null,
+    spatialHoverSyncTimer: 0,
+    spatialHoverSyncRaf: 0,
+    spatialLastFocusPaintMs: 0,
+    spatialRailScrollingUntil: 0,
+    spatialRailListLastPaintMs: 0,
+    spatialRailListPendingTimer: 0,
+    spatialScrubRaf: 0,
+    spatialScrubbing: false,
+    spatial4dPhaseSig: '',
+    spatial4dSparkSig: '',
+    spatial4dTicksSig: '',
     spatialHoveredId: '',
     spatialHoveredCandidates: [],
     spatialSelectedId: '',
@@ -475,29 +493,68 @@
     const cs = getComputedStyle(document.documentElement);
     const get = (name) => cs.getPropertyValue(name).trim();
     return {
-      textPrimary: get('--chart-text') || '#E6EDF7',
-      axis: get('--chart-axis') || '#94A3B8',
-      grid: get('--chart-grid') || '#233047',
-      tooltipBg: get('--chart-tooltip-bg') || '#0F172A',
-      tooltipBorder: get('--chart-tooltip-border') || '#334666',
+      textPrimary: get('--chart-text') || '#E2EAF4',
+      axis: get('--chart-axis') || '#7D8FA8',
+      grid: get('--chart-grid') || '#182233',
+      plotBg: get('--chart-plot-bg') || '#0A0E15',
+      zoneFill: get('--chart-zone-fill') || 'rgba(244, 63, 94, 0.06)',
+      zoneBorder: get('--chart-zone-border') || 'rgba(244, 63, 94, 0.22)',
+      dotHalo: get('--chart-dot-halo') || '#0A0E15',
+      calloutBg: get('--chart-callout-bg') || '#131B28',
+      calloutBorder: get('--chart-callout-border') || '#2D3E58',
+      calloutText: get('--chart-callout-text') || '#F1F5F9',
+      calloutActiveBg: get('--chart-callout-active-bg') || '#26141C',
+      calloutActiveBorder: get('--chart-callout-active-border') || '#F43F5E',
+      calloutActiveText: get('--chart-callout-active-text') || '#FFE4E6',
+      tooltipBg: get('--chart-tooltip-bg') || '#0E141F',
+      tooltipBorder: get('--chart-tooltip-border') || '#2E3E57',
       accent: get('--accent') || '#38BDF8',
       accentFill: get('--accent-fill') || '#0EA5E9',
-      p0: get('--p0-ink') || '#FCA5A5',
-      p1: get('--p1-ink') || '#FCD34D',
-      p2: get('--p2-ink') || '#6EE7B7',
+      p0: get('--p0-ink') || '#FB7185',
+      p1: get('--p1-ink') || '#FBBF24',
+      p2: get('--p2-ink') || '#60A5FA',
       fact: get('--fact-ink') || '#34D399',
       judge: get('--judge-ink') || '#C4B5FD',
       rumor: get('--rumor-ink') || '#FDBA74',
-      borderStrong: get('--border-strong') || '#334666',
-      surface: get('--bg-surface') || '#111827',
+      borderStrong: get('--border-strong') || '#2E3E57',
+      surface: get('--bg-surface') || '#0F141D',
     };
+  }
+
+  function readSharedThemeCookie() {
+    try {
+      const m = document.cookie.match(/(?:^|;\s*)argus_theme=(light|dark)(?:;|$)/);
+      return m ? m[1] : '';
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function writeSharedThemeCookie(theme) {
+    try {
+      const h = (window.location.hostname || '').toLowerCase();
+      const domainAttr = h === 'aurelisapi.com' || h.endsWith('.aurelisapi.com')
+        ? '; Domain=.aurelisapi.com'
+        : '';
+      const secureAttr = window.location.protocol === 'https:' ? '; Secure' : '';
+      document.cookie = `argus_theme=${theme}${domainAttr}; Path=/; Max-Age=31536000; SameSite=Lax${secureAttr}`;
+    } catch (_e) {
+      // ignore cookie restrictions
+    }
+  }
+
+  function syncThemeColorMeta() {
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', effectiveTheme() === 'dark' ? '#080B10' : '#0D1118');
+    }
   }
 
   function effectiveTheme() {
     const cur = document.documentElement.getAttribute('data-theme');
     if (cur === 'light' || cur === 'dark') return cur;
-    const prefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
-    return prefersLight ? 'light' : 'dark';
+    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    return prefersDark ? 'dark' : 'light';
   }
 
   function updateThemeIcon() {
@@ -506,24 +563,33 @@
     const moon = $('themeIconMoon');
     if (sun) sun.classList.toggle('is-hidden', isLight);
     if (moon) moon.classList.toggle('is-hidden', !isLight);
+    syncThemeColorMeta();
     const btn = $('themeToggleBtn');
     if (btn) {
       const label = isLight
-        ? tr('切换到暗色态势模式', 'Switch to Dark Situation Room theme')
-        : tr('切换到亮色研报模式', 'Switch to Light Editorial Brief theme');
+        ? tr('切换到暗色黑曜石战情室', 'Switch to Dark Obsidian Command Deck')
+        : tr('切换到暖石指挥台模式', 'Switch to Split-Tone Tactical Studio');
       btn.setAttribute('aria-label', label);
       btn.setAttribute('title', label);
     }
   }
 
   function initTheme() {
-    const saved = localStorage.getItem('argus-theme');
+    let saved = '';
+    try {
+      saved = localStorage.getItem('argus-theme') || '';
+    } catch (_e) {
+      saved = '';
+    }
+    if (saved !== 'light' && saved !== 'dark') {
+      saved = readSharedThemeCookie();
+    }
     if (saved === 'light' || saved === 'dark') {
       document.documentElement.setAttribute('data-theme', saved);
     }
     updateThemeIcon();
     if (window.matchMedia) {
-      window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
         updateThemeIcon();
         rerenderCharts();
       });
@@ -533,7 +599,12 @@
   function toggleTheme() {
     const next = effectiveTheme() === 'dark' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', next);
-    localStorage.setItem('argus-theme', next);
+    try {
+      localStorage.setItem('argus-theme', next);
+    } catch (_e) {
+      // ignore
+    }
+    writeSharedThemeCookie(next);
     updateThemeIcon();
     rerenderCharts();
     if (state.holoEngine) {
@@ -596,11 +667,31 @@
 
   /* ===================== WORKSPACE NAVIGATION ===================== */
 
+  function syncMobileToolsBadge() {
+    const btn = $('mobileToolsToggleBtn');
+    if (!btn) return;
+    const q = $('quickSearchInput') ? $('quickSearchInput').value.trim() : '';
+    const nonDefaultScope = state.scope && state.scope !== 'signal';
+    btn.classList.toggle('has-active-tool', Boolean(q || nonDefaultScope));
+  }
+
+  function setMobileToolsOpen(isOpen) {
+    const topbar = document.querySelector('.topbar');
+    const btn = $('mobileToolsToggleBtn');
+    if (!topbar || !btn) return;
+    const open = Boolean(isOpen);
+    topbar.classList.toggle('is-tools-open', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    btn.setAttribute('aria-label', open ? t('topbar.mobileToolsCloseAria') : t('topbar.mobileToolsOpenAria'));
+    syncMobileToolsBadge();
+  }
+
   function switchWorkspace(name) {
     if (!WORKSPACE_NAMES.has(name)) return;
     if (state.publicShowcase && (name === 'hunter' || name === 'memory')) {
       name = 'overview';
     }
+    setMobileToolsOpen(false);
     state.workspace = name;
     document.body.classList.toggle('is-workspace-holo', name === 'holo');
     if (name !== 'holo') {
@@ -610,8 +701,14 @@
     document.querySelectorAll('.nav-btn').forEach((btn) => {
       const active = btn.dataset.workspace === name;
       btn.classList.toggle('is-active', active);
-      if (active) btn.setAttribute('aria-current', 'page');
-      else btn.removeAttribute('aria-current');
+      if (active) {
+        btn.setAttribute('aria-current', 'page');
+        if (window.innerWidth <= 768 && typeof btn.scrollIntoView === 'function') {
+          btn.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+        }
+      } else {
+        btn.removeAttribute('aria-current');
+      }
     });
     document.querySelectorAll('.workspace-panel').forEach((sec) => {
       const match = sec.id === `ws-${name}`;
@@ -672,8 +769,255 @@
     if (state.unreadOnly && !state.publicShowcase) p.set('unread_only', 'true');
     if (state.hoursAgo) p.set('hours_ago', String(state.hoursAgo));
     if (state.focusItemId) p.set('focus_item_id', state.focusItemId);
+    if (window.I18N && typeof I18N.getLang === 'function') p.set('lang', I18N.getLang());
     appendLensQueryParams(p);
     return `/api/analytics/overview?${p.toString()}`;
+  }
+
+  function renderSynthesisBlock(container, syn, opts = {}) {
+    clearEl(container);
+    const isPublic = Boolean(opts.isPublic ?? state.publicShowcase);
+    if (!syn || (!syn.overall_judgment && !(syn.trends || []).length)) {
+      container.appendChild(
+        el('p', {
+          className: 'meta-caption',
+          text: tr('当前视图窗口暂无足够信号生成总体判断。', 'Not enough signals in the current window to synthesize an overall judgment.'),
+        })
+      );
+      return;
+    }
+
+    const modeRaw = String(syn.synthesis_mode || 'deterministic');
+    const modeLabelTxt = modeRaw === 'llm'
+      ? tr('AI 深度研判', 'AI Deep Synthesis')
+      : modeRaw === 'deterministic_public'
+        ? tr('公开态势综合', 'Public Synthesis')
+        : tr('实时聚合研判', 'Live Synthesis');
+
+    container.appendChild(
+      el('div', { className: 'synthesis-judgment-box' }, [
+        el('div', { className: 'synthesis-judgment-head' }, [
+          el('h3', { className: 'synthesis-headline', text: syn.headline || tr('总体态势判断', 'Overall Judgment') }),
+          makePill(modeLabelTxt, modeRaw === 'llm' ? 'pill-accent' : ''),
+        ]),
+        syn.overall_judgment ? el('p', { className: 'synthesis-judgment-text', text: syn.overall_judgment }) : null,
+      ])
+    );
+
+    if (!isPublic && syn.relevance_to_current_work) {
+      const workRowChildren = [
+        el('div', { className: 'synthesis-work-copy' }, [
+          el('span', { className: 'synthesis-work-label', text: tr('结合你正在做的事：', 'Impact on your active work:') }),
+          el('span', { text: syn.relevance_to_current_work }),
+        ]),
+      ];
+      if (!syn.has_work_context) {
+        workRowChildren.push(
+          el('button', {
+            type: 'button',
+            className: 'btn-secondary btn-sm',
+            text: tr('填表或上传个人文档 →', 'Fill Form or Upload Doc →'),
+            onClick: (ev) => openChannelDrawer(ev.currentTarget),
+          })
+        );
+      }
+      container.appendChild(el('div', { className: 'synthesis-work-box' }, workRowChildren));
+    }
+
+    const concreteRecs = !isPublic && Array.isArray(syn.concrete_recommendations) ? syn.concrete_recommendations : [];
+    const actions = Array.isArray(syn.recommended_actions) ? syn.recommended_actions : [];
+    if (concreteRecs.length) {
+      const stanceMeta = {
+        act_now: { zh: '立即执行', en: 'Act Now', cls: 'is-act-now' },
+        adopt: { zh: '直接采用', en: 'Adopt', cls: 'is-adopt' },
+        adjust: { zh: '方案调整', en: 'Adjust', cls: 'is-adjust' },
+        watch: { zh: '暂缓观望', en: 'Defer / Watch', cls: 'is-watch' },
+        ignore: { zh: '直接忽略', en: 'Ignore', cls: 'is-ignore' },
+      };
+      const recRows = concreteRecs.map((rec) => {
+        const sm = stanceMeta[String(rec.stance || 'adjust').toLowerCase()] || stanceMeta.adjust;
+        const headKids = [
+          el('span', { className: `stance-pill ${sm.cls}`, text: tr(sm.zh, sm.en) }),
+          rec.title ? el('span', { className: 'synthesis-rec-title', text: rec.title }) : null,
+          rec.target_area ? el('span', { className: 'synthesis-rec-target', text: tr(`针对：${rec.target_area}`, `For: ${rec.target_area}`) }) : null,
+        ];
+        const rowKids = [
+          el('div', { className: 'synthesis-rec-head' }, headKids),
+          rec.decision ? el('p', { className: 'synthesis-rec-decision', text: rec.decision }) : null,
+          rec.concrete_step
+            ? el('p', { className: 'synthesis-rec-step' }, [
+                el('span', { className: 'synthesis-rec-step-label', text: tr('具体做法：', 'Concrete move:') }),
+                el('span', { text: rec.concrete_step }),
+              ])
+            : null,
+          rec.rationale ? el('p', { className: 'synthesis-rec-rationale', text: rec.rationale }) : null,
+        ];
+        const recEvs = Array.isArray(rec.evidence_items) ? rec.evidence_items : [];
+        if (recEvs.length) {
+          rowKids.push(
+            el(
+              'div',
+              { className: 'synthesis-rec-ev' },
+              recEvs.slice(0, 2).map((evItem) =>
+                el('button', {
+                  type: 'button',
+                  className: 'synthesis-ev-btn',
+                  title: `${evItem.source || ''} · ${evItem.title || ''}`,
+                  text: `↗ [${evItem.priority_tier || 'P2'}] ${String(evItem.title || '').trim()}`,
+                  onClick: (ev) => openEvidenceDrawer(evItem.item_id, ev.currentTarget),
+                })
+              )
+            )
+          );
+        }
+        return el('div', { className: 'synthesis-rec-row' }, rowKids);
+      });
+      container.appendChild(
+        el('div', { className: 'synthesis-actions-box' }, [
+          el('div', { className: 'synthesis-actions-head' }, [
+            el('div', {
+              className: 'synthesis-actions-title',
+              text: modeRaw === 'llm'
+                ? tr('AI 具体决策建议（直接给结论，不让你自己翻原文）', 'AI Direct Decision Advice')
+                : tr('即时决策建议（点击右上角「AI 深度重算」可由 LLM 深度定制）', 'Direct Decision Advice'),
+            }),
+          ]),
+          el('div', { className: 'synthesis-rec-list' }, recRows),
+        ])
+      );
+    } else if (actions.length) {
+      container.appendChild(
+        el('div', { className: 'synthesis-actions-box' }, [
+          el('div', { className: 'synthesis-actions-title', text: tr('总体关注与行动建议', 'Recommended Next Actions') }),
+          el('ul', { className: 'synthesis-actions-list' }, actions.map((a) => el('li', { text: a }))),
+        ])
+      );
+    }
+
+    const trends = Array.isArray(syn.trends) ? syn.trends : [];
+    if (trends.length) {
+      const grid = el('div', { className: 'synthesis-trends-grid' });
+      for (const t of trends) {
+        const mom = String(t.momentum || 'watch');
+        const momTxt = mom === 'breakthrough'
+          ? tr('突破加速', 'Breakthrough')
+          : mom === 'rising'
+            ? tr('持续升温', 'Rising')
+            : tr('重点观察', 'Watch');
+        const momCls = mom === 'breakthrough' ? 'pill-danger' : mom === 'rising' ? 'pill-ok' : '';
+        const cardKids = [
+          el('div', { className: 'synthesis-trend-top' }, [
+            el('span', { className: 'synthesis-trend-title', text: t.title || '' }),
+            makePill(`${momTxt} · ${Number(t.signal_count || 1)}`, momCls),
+          ]),
+          t.summary ? el('p', { className: 'synthesis-trend-summary', text: t.summary }) : null,
+        ];
+        if (!isPublic && t.relevance_to_you) {
+          cardKids.push(el('p', { className: 'synthesis-trend-rel', text: t.relevance_to_you }));
+        }
+        const evs = Array.isArray(t.evidence_items) ? t.evidence_items : [];
+        if (evs.length) {
+          const evRow = el('div', { className: 'synthesis-ev-row' });
+          for (const evItem of evs.slice(0, 3)) {
+            evRow.appendChild(
+              el('button', {
+                type: 'button',
+                className: 'synthesis-ev-btn',
+                title: `${evItem.source || ''} · ${evItem.title || ''}`,
+                text: `↗ [${evItem.priority_tier || 'P2'}] ${String(evItem.title || '').trim()}`,
+                onClick: (ev) => openEvidenceDrawer(evItem.item_id, ev.currentTarget),
+              })
+            );
+          }
+          cardKids.push(evRow);
+        }
+        grid.appendChild(el('article', { className: 'synthesis-trend-card' }, cardKids));
+      }
+      container.appendChild(grid);
+    }
+  }
+
+  async function triggerOverviewAiSynthesis(opts) {
+    const { silent = false, hoursAgo = state.hoursAgo } = opts || {};
+    if (state.publicShowcase || state.synthesisRefreshing) return null;
+    const ovRefreshSynBtn = $('overviewRefreshSynthesisBtn');
+    const origTxt = ovRefreshSynBtn ? ovRefreshSynBtn.textContent : '';
+    state.synthesisRefreshing = true;
+    if (ovRefreshSynBtn) {
+      ovRefreshSynBtn.disabled = true;
+      ovRefreshSynBtn.textContent = tr('AI 生成建议中...', 'Synthesizing...');
+    }
+    try {
+      const res = await apiJson('/api/synthesis/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope: state.scope,
+          hours_ago: hoursAgo || null,
+          unread_only: Boolean(state.unreadOnly),
+          use_llm: true,
+          lang: I18N.getLang(),
+        }),
+      });
+      if (res && res.overall_synthesis) {
+        if (state.overview) state.overview.overall_synthesis = res.overall_synthesis;
+        renderOverviewSynthesis({ overall_synthesis: res.overall_synthesis });
+        if (!silent) {
+          showToast(
+            res.overall_synthesis.synthesis_mode === 'llm'
+              ? tr('已由 LLM 生成结合你个人关注的具体决策建议', 'LLM direct recommendations updated')
+              : tr('已更新总体判断与建议', 'Overall judgment updated')
+          );
+        }
+        return res.overall_synthesis;
+      }
+      return null;
+    } catch (err) {
+      if (!silent) {
+        showToast(tr(`深度重算失败：${err.message}`, `Refresh failed: ${err.message}`));
+      }
+      return null;
+    } finally {
+      state.synthesisRefreshing = false;
+      if (ovRefreshSynBtn) {
+        ovRefreshSynBtn.disabled = false;
+        ovRefreshSynBtn.textContent = origTxt || tr('AI 深度重算', 'AI Deep Refresh');
+      }
+    }
+  }
+
+  function renderOverviewSynthesis(data) {
+    const body = $('overviewSynthesisBody');
+    const meta = $('overviewSynthesisMeta');
+    const tools = $('overviewSynthesisTools');
+    const editBtn = $('overviewEditWorkCtxBtn');
+    if (!body) return;
+    if (tools) tools.classList.toggle('is-hidden', Boolean(state.publicShowcase));
+    const syn = data && data.overall_synthesis ? data.overall_synthesis : null;
+    if (meta) {
+      if (state.publicShowcase) {
+        meta.textContent = tr(
+          `基于当前窗口 ${Number(syn?.signal_count || 0)} 条公开信号自动汇总`,
+          `Synthesized from ${Number(syn?.signal_count || 0)} public signals in current view`
+        );
+      } else if (syn && syn.has_work_context) {
+        meta.textContent = tr(
+          `已结合你的个人关注与在研项目 · 覆盖 ${Number(syn.signal_count || 0)} 条独立信号`,
+          `Bound to your personal focus & active work · ${Number(syn.signal_count || 0)} unique signals`
+        );
+      } else {
+        meta.textContent = tr(
+          `基于你的关注方向聚合 ${Number(syn?.signal_count || 0)} 条信号 · 填表或上传个人文档可解锁 AI 具体建议`,
+          `Grounded in ${Number(syn?.signal_count || 0)} signals · fill form or upload doc for direct AI advice`
+        );
+      }
+    }
+    if (editBtn && !state.publicShowcase) {
+      editBtn.textContent = syn && syn.has_work_context
+        ? tr('编辑个人关注 / 上传文档', 'Edit Focus / Upload Doc')
+        : tr('填写 / 上传个人关注', 'Set / Upload Focus');
+    }
+    renderSynthesisBlock(body, syn, { isPublic: state.publicShowcase });
   }
 
   async function loadOverview() {
@@ -686,6 +1030,7 @@
       renderOverviewMeta(data);
       renderActiveFilters();
       renderKpiStrip(data);
+      renderOverviewSynthesis(data);
       renderDecisionQueue(data);
       renderQuadrant(data);
       renderSentinel(data);
@@ -693,6 +1038,25 @@
       renderTimeline(data);
       if (state.exploreVisible) {
         renderExploreTab(data);
+      }
+      const syn = data && data.overall_synthesis;
+      const isDefaultView = !state.topic && !state.source && !state.tier && !state.analysisMode && !state.activeLensId && !state.customCriteria;
+      if (
+        !state.publicShowcase &&
+        isDefaultView &&
+        data &&
+        data.context &&
+        data.context.llm_enabled &&
+        syn &&
+        syn.has_work_context &&
+        syn.synthesis_mode !== 'llm' &&
+        Number(syn.signal_count || 0) > 0
+      ) {
+        const autoKey = `${state.scope}|${state.hoursAgo || 0}|${state.unreadOnly ? 1 : 0}|${I18N.getLang()}|${data.context.work_context_updated_at || ''}`;
+        if (!state.synthesisAutoDoneKeys.has(autoKey)) {
+          state.synthesisAutoDoneKeys.add(autoKey);
+          triggerOverviewAiSynthesis({ silent: true, hoursAgo: state.hoursAgo || 0 });
+        }
       }
     } catch (err) {
       if (seq !== state.overviewSeq) return;
@@ -897,6 +1261,16 @@
     clearEl(wrap);
     const k = data.kpis;
     const ctx = data.context || {};
+    const leadItem = (data.decision_queue || [])[0] || null;
+    const p0n = Number(k.signals_p0 || 0);
+    const p1n = Number(k.signals_p1 || 0);
+    const p2n = Number(k.signals_p2 || 0);
+    const pSum = Math.max(1, p0n + p1n + p2n);
+    const tierBarSpec = {
+      p0Pct: Math.max(p0n > 0 ? 6 : 0, Math.round((p0n / pSum) * 100)),
+      p1Pct: Math.max(p1n > 0 ? 10 : 0, Math.round((p1n / pSum) * 100)),
+    };
+
     const cards = state.publicShowcase
       ? [
           {
@@ -906,6 +1280,7 @@
               `常规信号 ${k.signals_total} · P2 ${k.signals_p2}`,
               `Signals ${k.signals_total} · P2 ${k.signals_p2}`
             ),
+            tierBar: tierBarSpec,
             active: state.scope === 'signal' && !state.analysisMode,
             onClick: () => {
               state.scope = 'signal';
@@ -933,11 +1308,22 @@
             label: tr('活跃信源与 4D 全景态势', 'Active Sources & 4D Panorama'),
             value: tr(`${ctx.distinct_sources ?? 0} 个信源`, `${ctx.distinct_sources ?? 0} Sources`),
             sub: tr(
-              `覆盖 ${(data.profile_coverage || []).length} 大跟踪领域 · 点击进入 4D 星盘`,
-              `${(data.profile_coverage || []).length} tracked domains · Open 4D Astrolabe`
+              `覆盖 ${(data.profile_coverage || []).length} 大跟踪领域 · 进入 4D 星盘 →`,
+              `${(data.profile_coverage || []).length} tracked domains · 4D Astrolabe →`
             ),
             active: false,
             onClick: () => switchWorkspace('holo'),
+          },
+          {
+            label: tr('今日头号信号焦点', 'Lead Signal Spotlight'),
+            value: leadItem ? `${Number(leadItem.score || 0).toFixed(2)} Top 1` : '--',
+            sub: leadItem
+              ? (itemDisplayTitle(leadItem) || leadItem.title || '').slice(0, 34)
+              : tr('等待最新研判信号', 'Awaiting latest analyzed signals'),
+            active: false,
+            onClick: (ev) => {
+              if (leadItem && leadItem.item_id) openEvidenceDrawer(leadItem.item_id, ev.currentTarget);
+            },
           },
         ]
       : [
@@ -948,6 +1334,7 @@
           `未读 ${k.unread_signals ?? 0} / 常规 ${k.signals_total} · P2 ${k.signals_p2}`,
           `Unread ${k.unread_signals ?? 0} / Signals ${k.signals_total} · P2 ${k.signals_p2}`
         ),
+        tierBar: tierBarSpec,
         active: state.scope === 'signal' && !state.analysisMode,
         onClick: () => {
           state.scope = 'signal';
@@ -1005,15 +1392,44 @@
       },
     ];
     for (const c of cards) {
+      const children = [
+        el('span', { className: 'kpi-label', text: c.label }),
+        el('div', { className: 'kpi-value-row' }, [el('span', { className: 'kpi-value', text: c.value })]),
+        el('span', { className: 'kpi-sub', text: c.sub }),
+      ];
+      if (c.tierBar) {
+        const p0w = Math.max(0, Math.min(92, c.tierBar.p0Pct));
+        const p1w = Math.max(0, Math.min(96 - p0w, c.tierBar.p1Pct));
+        const p2x = Math.min(100, p0w + p1w + (p1w > 0 ? 1 : 0));
+        const p2w = Math.max(0, 100 - p2x);
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('class', 'kpi-tier-svg');
+        svg.setAttribute('viewBox', '0 0 100 4');
+        svg.setAttribute('preserveAspectRatio', 'none');
+        svg.setAttribute('aria-hidden', 'true');
+        const addRect = (x, w, cls) => {
+          if (w <= 0) return;
+          const r = document.createElementNS(svgNS, 'rect');
+          r.setAttribute('x', String(x));
+          r.setAttribute('y', '0');
+          r.setAttribute('width', String(w));
+          r.setAttribute('height', '4');
+          r.setAttribute('class', cls);
+          svg.appendChild(r);
+        };
+        addRect(0, 100, 'kpi-tier-bg');
+        addRect(0, p0w, 'kpi-tier-seg-p0');
+        addRect(p0w + (p0w > 0 ? 1 : 0), Math.max(0, p1w - (p0w > 0 ? 1 : 0)), 'kpi-tier-seg-p1');
+        addRect(p2x, p2w, 'kpi-tier-seg-p2');
+        const bar = el('div', { className: 'kpi-tier-bar', 'aria-hidden': 'true' }, [svg]);
+        children.push(bar);
+      }
       wrap.appendChild(
         el(
           'button',
           { type: 'button', className: `kpi-btn ${c.active ? 'is-active' : ''}`.trim(), onClick: c.onClick },
-          [
-            el('span', { className: 'kpi-label', text: c.label }),
-            el('div', { className: 'kpi-value-row' }, [el('span', { className: 'kpi-value', text: c.value })]),
-            el('span', { className: 'kpi-sub', text: c.sub }),
-          ]
+          children
         )
       );
     }
@@ -1031,49 +1447,110 @@
     return chips.length ? el('div', { className: className || 'event-reasons-row' }, chips) : null;
   }
 
+  function githubStreamPill(it) {
+    const stream = String(it.github_stream || '').toLowerCase();
+    const stype = String(it.source_type || '').toLowerCase();
+    if (stream === 'commit' || stype === 'horizon_github_commit') {
+      const ref = it.github_ref ? ` ${it.github_ref}` : '';
+      return makePill(tr(`提交·未发版${ref}`, `Commit·Unreleased${ref}`), 'pill-warn');
+    }
+    if (stream === 'release' || stype === 'horizon_github_release') {
+      if (it.is_prerelease) {
+        return makePill(tr('预发布·谨慎升级', 'Pre-release'), 'pill-accent');
+      }
+      return makePill(tr('发版·可升级', 'Release·Upgrade'), 'pill-ok');
+    }
+    return null;
+  }
+
+  function summarizeMatchReasons(reasons) {
+    if (!Array.isArray(reasons) || !reasons.length) return { shortText: '', fullText: '' };
+    const fullParts = [];
+    const shortParts = [];
+    for (const r of reasons.slice(0, 3)) {
+      const txt = typeof r === 'string' ? r : (isEn() ? (r.en || r.zh || '') : (r.zh || r.en || ''));
+      if (!txt) continue;
+      fullParts.push(txt);
+      // Extract clean concise label (e.g. "命中「前沿大模型」权重 1.6" -> "前沿大模型")
+      const zhQuoted = txt.match(/「([^」]+)」/);
+      const enQuoted = txt.match(/"([^"]+)"/);
+      let label = (zhQuoted && zhQuoted[1]) || (enQuoted && enQuoted[1]) || txt;
+      if (label.length > 22) {
+        const firstSeg = label.split(/\s*\/\s*/)[0];
+        label = firstSeg.length <= 22 ? firstSeg : `${label.slice(0, 20)}…`;
+      }
+      if (!shortParts.includes(label) && !/来源|交叉|sources/i.test(label)) {
+        shortParts.push(label);
+      }
+    }
+    return {
+      shortText: shortParts.slice(0, 2).join(' · '),
+      fullText: fullParts.join(' | '),
+    };
+  }
+
   function buildEventRow(it, selected, foldedExtras, clusterInfo) {
     const bm = I18N.getBilingualMeta(it);
     const titleText = bm.primaryTitle || it.chinese_title || it.title;
     const secondaryTitle = I18N.getBilingualEnabled() && bm.hasDualTitle ? bm.secondaryTitle : '';
     const whyText = itemDisplaySummary(it, 240) || it.why_it_matters || it.summary_zh || '';
-    const badges = [
-      makePill(it.priority_tier, tierPillClass(it.priority_tier)),
-      makePill(modeLabel(it.analysis_mode), it.analysis_mode === 'llm' ? 'pill-accent' : ''),
-    ];
-    if (it.item_kind !== 'signal') {
-      badges.push(makePill(kindLabel(it.item_kind), ''));
-    }
-    if (it.analysis_mode === 'llm') {
-      badges.push(makePill(evidenceLabel(it.evidence_status), evidencePillClass(it.evidence_status)));
-    }
-    if (it.delivery_status && it.delivery_status !== 'none') {
-      badges.push(makePill(deliveryLabel(it.delivery_status), deliveryPillClass(it.delivery_status)));
-    }
-    if (it.has_comments) {
-      badges.push(makePill(tr('含社区评论', 'Comments'), 'pill-accent'));
-    }
+    const ghPill = githubStreamPill(it);
     const totalCluster = Math.max(Number(it.cluster_size || 1), 1 + Number(foldedExtras || 0));
     const distinctSrcs = (clusterInfo && clusterInfo.sources && clusterInfo.sources.length)
       ? clusterInfo.sources.length
       : (Array.isArray(it.cluster_sources) && it.cluster_sources.length ? it.cluster_sources.length : 1);
     const latestUpd = (clusterInfo && clusterInfo.latestAt) || it.cluster_updated_at || it.collected_at || '';
-    if (totalCluster > 1) {
-      badges.push(
-        makePill(
-          tr(
-            `${distinctSrcs} 源 · ${totalCluster} 条事件（展开核对）`,
-            `${distinctSrcs} src · ${totalCluster} items (expand)`
-          ),
-          'pill-warn'
-        )
-      );
-    }
 
     const itemRead = isItemReadClient(it);
-    const titleNode = el('span', { className: 'event-row-title' }, [
+    const tierTag = el('span', {
+      className: `event-tier-tag pill ${tierPillClass(it.priority_tier)}`,
+      text: it.priority_tier,
+    });
+    const titleGroup = el('div', { className: 'event-row-title-group' }, [
       !itemRead ? el('span', { className: 'unread-dot', 'aria-hidden': 'true' }) : null,
-      titleText,
+      tierTag,
+      ghPill,
+      el('span', { className: 'event-row-title', text: titleText }),
     ]);
+
+    const reasonSummary = summarizeMatchReasons(it.match_reasons);
+    const metaNodes = [];
+    const pushMeta = (node) => {
+      if (!node) return;
+      if (metaNodes.length > 0) metaNodes.push(el('span', { className: 'meta-sep', text: '·', 'aria-hidden': 'true' }));
+      metaNodes.push(node);
+    };
+
+    if (reasonSummary.shortText) {
+      pushMeta(el('span', { className: 'meta-topics', text: reasonSummary.shortText, title: reasonSummary.fullText }));
+    }
+    if (it.analysis_mode === 'llm') {
+      const evCls = it.evidence_status === 'complete' ? 'meta-ev-ok' : (it.evidence_status === 'partial' ? 'meta-ev-warn' : '');
+      const evPrefix = it.evidence_status === 'complete' ? '✓ ' : '';
+      pushMeta(el('span', { className: evCls, text: `${evPrefix}${evidenceLabel(it.evidence_status)}` }));
+    } else {
+      pushMeta(el('span', { text: modeLabel(it.analysis_mode) }));
+    }
+    if (it.item_kind && it.item_kind !== 'signal') {
+      pushMeta(el('span', { text: kindLabel(it.item_kind) }));
+    }
+    if (totalCluster > 1) {
+      pushMeta(
+        el('span', {
+          className: 'meta-cluster-link',
+          text: tr(`${distinctSrcs} 源 · ${totalCluster} 事件`, `${distinctSrcs} src · ${totalCluster} items`),
+          title: tr('点击查看跨来源折叠事件核对', 'Click to inspect folded cross-source items'),
+        })
+      );
+    }
+    if (it.delivery_status && it.delivery_status !== 'none') {
+      pushMeta(el('span', { text: deliveryLabel(it.delivery_status) }));
+    }
+    if (it.has_comments) {
+      pushMeta(el('span', { text: tr('含评论', 'Comments') }));
+    }
+    pushMeta(el('span', { className: 'meta-source-txt', text: it.source }));
+    pushMeta(el('span', { className: 'tabular', text: fmtTime(latestUpd || it.collected_at).slice(5, 16) }));
 
     const quickActions = state.publicShowcase
       ? null
@@ -1120,8 +1597,6 @@
       }),
     ]);
 
-    const reasonsNode = renderMatchReasonsRow(it.match_reasons, 'event-reasons-row');
-
     const row = el(
       'div',
       {
@@ -1140,16 +1615,16 @@
       },
       [
         el('div', { className: 'event-row-head' }, [
-          titleNode,
-          el('span', { className: 'event-row-score', text: `${Number(it.score || 0).toFixed(2)} / 10` }),
+          titleGroup,
+          el('span', { className: 'event-row-score' }, [
+            Number(it.score || 0).toFixed(2),
+            el('span', { className: 'event-row-score-den', text: '/10' }),
+          ]),
         ]),
         secondaryTitle ? el('div', { className: 'bilingual-subline', text: secondaryTitle }) : null,
-        reasonsNode,
         whyText ? el('p', { className: 'event-row-why', text: whyText }) : null,
         el('div', { className: 'event-row-meta' }, [
-          ...badges,
-          el('span', { text: it.source }),
-          el('span', { className: 'tabular', text: fmtTime(latestUpd || it.collected_at).slice(5, 16) }),
+          ...metaNodes,
           quickActions,
         ]),
       ]
@@ -1395,6 +1870,55 @@
 
   /* ===================== CHART 1: QUADRANT SCATTER ===================== */
 
+  function deterministicCredJitter(itemId, amplitude) {
+    const s = String(itemId || '');
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i += 1) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const u1 = ((h >>> 0) % 1000) / 1000;
+    const u2 = ((((h >>> 11) ^ (h >>> 3)) >>> 0) % 1000) / 1000;
+    return (u1 + u2 - 1) * (amplitude || 0.015);
+  }
+
+  function renderQuadrantDock(meta) {
+    const dock = $('quadrantActiveDock');
+    if (!dock) return;
+    if (!meta || !meta.item_id) {
+      dock.classList.add('is-hidden');
+      clearEl(dock);
+      return;
+    }
+    dock.classList.remove('is-hidden');
+    clearEl(dock);
+    const tierCls = meta.tier === 'P0' ? '' : (meta.tier === 'P1' ? 'is-p1' : 'is-p2');
+    const dispTitle = itemDisplayTitle(meta) || meta.title || '';
+    dock.appendChild(
+      el('div', { className: 'matrix-dock-main' }, [
+        el('span', { className: `matrix-dock-pip ${tierCls}`.trim(), 'aria-hidden': 'true' }),
+        el('div', { className: 'matrix-dock-copy' }, [
+          el('div', { className: 'matrix-dock-title', text: dispTitle }),
+          el('div', {
+            className: 'matrix-dock-meta',
+            text: tr(
+              `${meta.tier || 'P2'} · 价值 ${Number(meta.score || 0).toFixed(2)} · 原始可信度 ${Number(meta.credibility || 0).toFixed(2)} · ${meta.source || ''}`,
+              `${meta.tier || 'P2'} · Score ${Number(meta.score || 0).toFixed(2)} · Cred ${Number(meta.credibility || 0).toFixed(2)} · ${meta.source || ''}`
+            ),
+          }),
+        ]),
+      ])
+    );
+    dock.appendChild(
+      el('button', {
+        type: 'button',
+        className: 'matrix-dock-btn',
+        text: tr('展开证据抽屉 →', 'Open Evidence →'),
+        onClick: (ev) => openEvidenceDrawer(meta.item_id, ev.currentTarget),
+      })
+    );
+  }
+
   function renderQuadrant(data) {
     const q = data.quadrant;
     const llmPts = q.llm_points || [];
@@ -1403,13 +1927,24 @@
     const scoreFormulaEn = 'Composite Value = 35% Rule Pre-Score + 65% LLM Score';
     $('quadrantCaption').textContent = showingFb
       ? tr(
-          `LLM 精析 ${llmPts.length} + 规则初筛 ${fbPts.length}（规则固定可信度 0.60） · ${q.meta.score_formula}`,
-          `LLM ${llmPts.length} + Rule-screened ${fbPts.length} (fixed 0.60 credibility) · ${scoreFormulaEn}`
+          `LLM 精析 ${llmPts.length} + 规则初筛 ${fbPts.length} 条`,
+          `LLM ${llmPts.length} + Rule-screened ${fbPts.length}`
         )
       : tr(
-          `LLM 精析 ${llmPts.length} 条（已隔离 ${fbPts.length} 条固定 0.60 规则初筛与 ${q.meta.excluded_legacy} 条历史记录） · ${q.meta.score_formula}`,
-          `LLM ${llmPts.length} (excluding ${fbPts.length} fixed-0.60 rule-screened & ${q.meta.excluded_legacy} legacy) · ${scoreFormulaEn}`
+          `LLM 精析 ${llmPts.length} 条 · 点击任意节点展开证据链`,
+          `LLM ${llmPts.length} signals · Click any dot to inspect evidence`
         );
+    const fNote = $('quadrantFormulaNote');
+    if (fNote) {
+      fNote.textContent = tr(
+        `${q.meta.score_formula}（已隔离 ${fbPts.length} 条固定 0.60 规则初筛与 ${q.meta.excluded_legacy} 条历史记录；横轴按事件 ID 做确定性微偏移防重叠，悬浮与数据表均显示原始精确可信度）`,
+        `${scoreFormulaEn} (excluding ${fbPts.length} fixed-0.60 rule-screened & ${q.meta.excluded_legacy} legacy items; X-axis applies deterministic ID-hashed micro-jitter while tooltips and tables show exact raw credibility)`
+      );
+    }
+    const fBtn = $('quadrantFormulaBtn');
+    if (fBtn) {
+      fBtn.textContent = tr('? 评分依据', '? Scoring');
+    }
 
     const combined = showingFb ? [...llmPts, ...fbPts] : llmPts;
     const tableWrap = $('quadrantTableWrap');
@@ -1437,6 +1972,7 @@
     if (state.tableView.quadrant) {
       chartDom.classList.add('is-hidden');
       tableWrap.classList.remove('is-hidden');
+      renderQuadrantDock(null);
       return;
     }
     chartDom.classList.remove('is-hidden');
@@ -1448,22 +1984,78 @@
       state.charts.quadrant = window.echarts.init(chartDom);
       state.charts.quadrant.on('click', (params) => {
         const d = params && params.data && params.data.meta;
-        if (d && d.item_id) openEvidenceDrawer(d.item_id, chartDom);
+        if (d && d.item_id) {
+          renderQuadrantDock(d);
+          openEvidenceDrawer(d.item_id, chartDom);
+        }
       });
+      state.charts.quadrant.on('mouseover', (params) => {
+        const d = params && params.data && params.data.meta;
+        if (d && d.item_id) renderQuadrantDock(d);
+      });
+    }
+    if (!state.quadrantResizeObserver && typeof window.ResizeObserver !== 'undefined') {
+      state.quadrantResizeObserver = new window.ResizeObserver(() => {
+        if (state.quadrantResizeRaf) cancelAnimationFrame(state.quadrantResizeRaf);
+        state.quadrantResizeRaf = requestAnimationFrame(() => {
+          state.quadrantResizeRaf = 0;
+          if (!state.charts.quadrant || state.charts.quadrant.isDisposed()) return;
+          if (chartDom.classList.contains('is-hidden')) return;
+          if (chartDom.clientWidth <= 0 || chartDom.clientHeight <= 0) return;
+          state.charts.quadrant.resize();
+        });
+      });
+      state.quadrantResizeObserver.observe(chartDom);
     }
 
     const thCred = q.thresholds.credibility || 0.68;
     const thScore = q.thresholds.p1 || 6.5;
 
-    const toSeriesData = (arr) =>
-      arr.map((p) => ({
-        value: [p.credibility, p.score],
-        meta: p,
-      }));
-
     const p0Pts = llmPts.filter((p) => p.tier === 'P0');
     const p1Pts = llmPts.filter((p) => p.tier === 'P1');
     const p2Pts = llmPts.filter((p) => p.tier !== 'P0' && p.tier !== 'P1');
+
+    const topP0Sorted = [...p0Pts]
+      .sort((a, b) => (Number(b.score || 0) - Number(a.score || 0)) || (Number(b.credibility || 0) - Number(a.credibility || 0)));
+    const leadHotspot = topP0Sorted[0] || llmPts[0] || null;
+    renderQuadrantDock(leadHotspot);
+
+    const showLeadCallout = (chartDom.clientWidth || 560) >= 460;
+    const toSeriesData = (arr, amp, allowCallout) =>
+      arr.map((p) => {
+        const rawCred = Number(p.credibility || 0.6);
+        const jx = Math.max(0.42, Math.min(0.985, rawCred + deterministicCredJitter(p.item_id, amp)));
+        const isLead = allowCallout && leadHotspot && p.item_id === leadHotspot.item_id;
+        const shortLbl = (itemDisplayTitle(p) || p.title || '').replace(/\s+/g, ' ').trim();
+        const clippedLbl = shortLbl.length > 16 ? `${shortLbl.slice(0, 15)}…` : shortLbl;
+        return {
+          value: [Number(jx.toFixed(4)), Number(p.score || 0)],
+          meta: p,
+          label: isLead && showLeadCallout
+            ? {
+                show: true,
+                position: jx > 0.72 ? 'left' : 'right',
+                distance: 8,
+                formatter: `${clippedLbl} ${Number(p.score || 0).toFixed(2)}`,
+                backgroundColor: tk.calloutActiveBg,
+                borderColor: tk.calloutActiveBorder,
+                borderWidth: 1,
+                borderRadius: 4,
+                padding: [3, 7],
+                color: tk.calloutActiveText,
+                fontSize: 10.5,
+                fontWeight: 600,
+              }
+            : { show: false },
+          itemStyle: isLead
+            ? {
+                color: tk.p0,
+                borderColor: tk.accent,
+                borderWidth: 2,
+              }
+            : undefined,
+        };
+      });
 
     const lblP0 = tr('P0 紧急', 'P0 Critical');
     const lblP1 = tr('P1 重要', 'P1 Important');
@@ -1481,7 +2073,7 @@
           silent: true,
           symbol: ['none', 'none'],
           lineStyle: { color: tk.borderStrong, type: 'dashed', width: 1 },
-          label: { color: tk.axis, fontSize: 11 },
+          label: { color: tk.axis, fontSize: 10.5 },
           data: [
             { xAxis: thCred, label: { position: 'insideEndTop', formatter: tr(`可信度 ${thCred}`, `Cred ${thCred}`) } },
             { yAxis: thScore, label: { position: 'insideStartTop', formatter: tr(`P1 线 ${thScore}`, `P1 ${thScore}`) } },
@@ -1490,9 +2082,18 @@
         markArea: {
           silent: true,
           itemStyle: { color: 'transparent' },
-          label: { color: tk.axis, fontSize: 11, distance: 8 },
+          label: { color: tk.axis, fontSize: 10.5, distance: 8 },
           data: [
-            [{ name: tr('优先研判', 'Act First'), xAxis: thCred, yAxis: thScore, label: { position: 'insideTopRight' } }, { xAxis: 1.0, yAxis: 10 }],
+            [
+              {
+                name: tr('优先研判区', 'Act First'),
+                xAxis: thCred,
+                yAxis: thScore,
+                itemStyle: { color: tk.zoneFill, borderColor: tk.zoneBorder, borderWidth: 1 },
+                label: { position: 'insideTopRight', color: tk.p0, fontWeight: 600 },
+              },
+              { xAxis: 1.0, yAxis: 10 },
+            ],
             [{ name: tr('待交叉核验', 'Verify'), xAxis: 0.4, yAxis: thScore, label: { position: 'insideTopLeft' } }, { xAxis: thCred, yAxis: 10 }],
             [{ name: tr('高可信沉淀', 'Archive'), xAxis: thCred, yAxis: 3, label: { position: 'insideBottomRight' } }, { xAxis: 1.0, yAxis: thScore }],
             [{ name: tr('低优先级', 'Low Priority'), xAxis: 0.4, yAxis: 3, label: { position: 'insideBottomLeft' } }, { xAxis: thCred, yAxis: thScore }],
@@ -1502,23 +2103,27 @@
       {
         name: lblP0,
         type: 'scatter',
-        symbolSize: (val) => Math.max(12, Math.min(20, val[1] * 2.1)),
-        itemStyle: { color: tk.p0 },
-        data: toSeriesData(p0Pts),
+        z: 6,
+        symbolSize: (val) => Math.max(10, Math.min(15, val[1] * 1.55)),
+        itemStyle: { color: tk.p0, borderColor: tk.dotHalo, borderWidth: 1.2, opacity: 0.94 },
+        labelLayout: { hideOverlap: true, moveOverlap: 'shiftY' },
+        data: toSeriesData(p0Pts, 0.015, true),
       },
       {
         name: lblP1,
         type: 'scatter',
-        symbolSize: (val) => Math.max(11, Math.min(18, val[1] * 2.0)),
-        itemStyle: { color: tk.p1 },
-        data: toSeriesData(p1Pts),
+        z: 4,
+        symbolSize: (val) => Math.max(8, Math.min(12.5, val[1] * 1.4)),
+        itemStyle: { color: tk.p1, borderColor: tk.dotHalo, borderWidth: 1.1, opacity: 0.86 },
+        data: toSeriesData(p1Pts, 0.015, false),
       },
       {
         name: lblP2,
         type: 'scatter',
-        symbolSize: (val) => Math.max(10, Math.min(16, val[1] * 1.9)),
-        itemStyle: { color: tk.accent },
-        data: toSeriesData(p2Pts),
+        z: 2,
+        symbolSize: (val) => Math.max(7, Math.min(10.5, val[1] * 1.3)),
+        itemStyle: { color: tk.p2, borderColor: tk.dotHalo, borderWidth: 1, opacity: 0.76 },
+        data: toSeriesData(p2Pts, 0.015, false),
       },
     ];
 
@@ -1528,9 +2133,9 @@
         name: lblFb,
         type: 'scatter',
         symbol: 'diamond',
-        symbolSize: 10,
-        itemStyle: { color: tk.axis, opacity: 0.72, borderColor: tk.borderStrong, borderWidth: 1 },
-        data: toSeriesData(fbPts),
+        symbolSize: 8.5,
+        itemStyle: { color: tk.axis, opacity: 0.7, borderColor: tk.borderStrong, borderWidth: 1 },
+        data: toSeriesData(fbPts, 0.008, false),
       });
       legendData.push(lblFb);
     }
@@ -1538,7 +2143,16 @@
     state.charts.quadrant.setOption(
       {
         animation: false,
-        grid: { left: 46, right: 24, top: 34, bottom: 44 },
+        grid: {
+          left: 44,
+          right: 18,
+          top: 34,
+          bottom: 40,
+          show: true,
+          backgroundColor: tk.plotBg,
+          borderColor: tk.grid,
+          borderWidth: 1,
+        },
         tooltip: {
           trigger: 'item',
           renderMode: 'richText',
@@ -1552,8 +2166,8 @@
             return [
               dispTitle.slice(0, 54),
               tr(
-                `${m.tier} | 综合分 ${Number(m.score).toFixed(2)} | 可信度 ${Number(m.credibility).toFixed(2)}`,
-                `${m.tier} | Score ${Number(m.score).toFixed(2)} | Cred ${Number(m.credibility).toFixed(2)}`
+                `${m.tier} | 综合分 ${Number(m.score).toFixed(2)} | 原始可信度 ${Number(m.credibility).toFixed(2)}`,
+                `${m.tier} | Score ${Number(m.score).toFixed(2)} | Raw Cred ${Number(m.credibility).toFixed(2)}`
               ),
               tr(
                 `来源: ${m.source} (${modeLabel(m.analysis_mode)})`,
@@ -1570,27 +2184,33 @@
           textStyle: { color: tk.axis, fontSize: 11 },
         },
         xAxis: {
-          name: tr('模型评估可信度', 'Model Credibility'),
+          name: tr('模型可信度（确定性蜂群防重叠）', 'Model Credibility (Deterministic Bee-Swarm)'),
           nameLocation: 'middle',
-          nameGap: 26,
+          nameGap: 24,
           min: 0.4,
           max: 1.0,
-          axisLabel: { color: tk.axis, fontSize: 11 },
-          nameTextStyle: { color: tk.axis, fontSize: 11 },
+          axisLabel: { color: tk.axis, fontSize: 10.5 },
+          nameTextStyle: { color: tk.axis, fontSize: 10.5 },
           splitLine: { lineStyle: { color: tk.grid } },
         },
         yAxis: {
           name: tr('综合价值分', 'Value Score'),
           min: 3,
           max: 10,
-          axisLabel: { color: tk.axis, fontSize: 11 },
-          nameTextStyle: { color: tk.axis, fontSize: 11 },
+          axisLabel: { color: tk.axis, fontSize: 10.5 },
+          nameTextStyle: { color: tk.axis, fontSize: 10.5 },
           splitLine: { lineStyle: { color: tk.grid } },
         },
         series,
       },
       true
     );
+    requestAnimationFrame(() => {
+      if (!state.charts.quadrant || state.charts.quadrant.isDisposed()) return;
+      if (chartDom.classList.contains('is-hidden')) return;
+      if (chartDom.clientWidth <= 0 || chartDom.clientHeight <= 0) return;
+      state.charts.quadrant.resize();
+    });
   }
 
   /* ===================== WEBPAGE DIFF SENTINEL ===================== */
@@ -2093,12 +2713,12 @@
     const isPhone = chartW < 520;
     const isTablet = chartW >= 520 && chartW < 920;
 
-    const leftPad = isPhone ? 96 : isTablet ? 136 : 178;
-    const rightPad = isPhone ? 88 : isTablet ? 120 : 156;
-    const topPad = isPhone ? 70 : 50;
-    const bottomPad = 22;
+    const leftPad = isPhone ? 16 : isTablet ? 136 : 178;
+    const rightPad = isPhone ? 16 : isTablet ? 120 : 156;
+    const topPad = isPhone ? 74 : 50;
+    const bottomPad = 24;
 
-    const innerW = Math.max(88, chartW - leftPad - rightPad);
+    const innerW = Math.max(120, chartW - leftPad - rightPad);
     const innerH = Math.max(180, chartH - topPad - bottomPad);
 
     const spreadY = (idx, total) => {
@@ -2108,9 +2728,9 @@
 
     const positioned = [];
     srcNodes.forEach((n, idx) => {
-      const maxLen = isPhone ? 11 : isTablet ? 15 : 18;
+      const maxLen = isPhone ? 14 : isTablet ? 15 : 18;
       const display = n.name.length > maxLen ? `${n.name.slice(0, maxLen - 1)}…` : n.name;
-      const sz = isPhone ? Math.min(11, 7 + n.value * 0.5) : isTablet ? Math.min(16, 9 + n.value * 0.9) : Math.min(22, 11 + n.value * 1.2);
+      const sz = isPhone ? Math.min(10, 6.5 + n.value * 0.45) : isTablet ? Math.min(16, 9 + n.value * 0.9) : Math.min(22, 11 + n.value * 1.2);
       positioned.push({
         ...n,
         name: display,
@@ -2119,16 +2739,28 @@
         y: spreadY(idx, srcNodes.length),
         symbolSize: sz,
         itemStyle: { color: tk.p1, opacity: 1 },
-        label: {
-          show: true,
-          position: 'left',
-          distance: isPhone ? 5 : 8,
-          color: tk.textPrimary,
-          fontSize: isPhone ? 10 : isTablet ? 11 : 12,
-          fontWeight: 500,
-          width: leftPad - 16,
-          overflow: 'truncate',
-        },
+        label: isPhone
+          ? {
+              show: true,
+              position: 'top',
+              align: 'left',
+              distance: 4,
+              color: tk.textPrimary,
+              fontSize: 10,
+              fontWeight: 500,
+              width: Math.max(84, Math.floor(innerW * 0.46)),
+              overflow: 'truncate',
+            }
+          : {
+              show: true,
+              position: 'left',
+              distance: 8,
+              color: tk.textPrimary,
+              fontSize: isTablet ? 11 : 12,
+              fontWeight: 500,
+              width: leftPad - 16,
+              overflow: 'truncate',
+            },
       });
     });
 
@@ -2158,7 +2790,7 @@
 
     topNodes.forEach((n, idx) => {
       const shortName = shortTopicLabel(n.full_title || n.name, n.filter_key);
-      const sz = isPhone ? Math.min(11, 7 + n.value * 0.4) : isTablet ? Math.min(17, 10 + n.value * 0.6) : Math.min(24, 12 + n.value * 0.8);
+      const sz = isPhone ? Math.min(10, 6.5 + n.value * 0.35) : isTablet ? Math.min(17, 10 + n.value * 0.6) : Math.min(24, 12 + n.value * 0.8);
       positioned.push({
         ...n,
         name: shortName,
@@ -2166,16 +2798,28 @@
         y: spreadY(idx, topNodes.length),
         symbolSize: sz,
         itemStyle: { color: tk.fact, opacity: 1 },
-        label: {
-          show: true,
-          position: 'right',
-          distance: isPhone ? 5 : 8,
-          color: tk.textPrimary,
-          fontSize: isPhone ? 10 : isTablet ? 11 : 12,
-          fontWeight: 500,
-          width: rightPad - 14,
-          overflow: 'truncate',
-        },
+        label: isPhone
+          ? {
+              show: true,
+              position: 'top',
+              align: 'right',
+              distance: 4,
+              color: tk.textPrimary,
+              fontSize: 10,
+              fontWeight: 500,
+              width: Math.max(84, Math.floor(innerW * 0.44)),
+              overflow: 'truncate',
+            }
+          : {
+              show: true,
+              position: 'right',
+              distance: 8,
+              color: tk.textPrimary,
+              fontSize: isTablet ? 11 : 12,
+              fontWeight: 500,
+              width: rightPad - 14,
+              overflow: 'truncate',
+            },
       });
     });
 
@@ -2420,6 +3064,15 @@
 
   /* ===================== RIGHT-HAND EVIDENCE INSPECTOR DRAWER ===================== */
 
+  function syncOverlayScrollLock() {
+    const overlayIds = ['evidenceDrawer', 'channelDrawer', 'mobileQrModal', 'muteKwModal'];
+    const anyOpen = overlayIds.some((id) => {
+      const node = $(id);
+      return node && !node.classList.contains('is-hidden');
+    });
+    document.body.classList.toggle('has-open-overlay', anyOpen);
+  }
+
   function setBackgroundInert(isInert) {
     const topbar = document.querySelector('.topbar');
     const main = $('mainContent');
@@ -2428,9 +3081,11 @@
   }
 
   function showDrawer() {
+    setMobileToolsOpen(false);
     setBackgroundInert(true);
     $('drawerBackdrop').classList.remove('is-hidden');
     $('evidenceDrawer').classList.remove('is-hidden');
+    syncOverlayScrollLock();
     $('drawerCloseBtn').focus();
   }
 
@@ -2438,6 +3093,7 @@
     setBackgroundInert(false);
     $('drawerBackdrop').classList.add('is-hidden');
     $('evidenceDrawer').classList.add('is-hidden');
+    syncOverlayScrollLock();
     if (state.lastFocusBeforeDrawer && typeof state.lastFocusBeforeDrawer.focus === 'function') {
       state.lastFocusBeforeDrawer.focus();
     }
@@ -2525,6 +3181,8 @@
     const badges = $('drawerBadges');
     clearEl(badges);
     badges.appendChild(makePill(`${item.priority_tier} · ${Number(item.score || 0).toFixed(2)}/10`, tierPillClass(item.priority_tier)));
+    const ghDrawerPill = githubStreamPill(item);
+    if (ghDrawerPill) badges.appendChild(ghDrawerPill);
     badges.appendChild(makePill(kindLabel(item.item_kind), ''));
     badges.appendChild(makePill(modeLabel(item.analysis_mode), item.analysis_mode === 'llm' ? 'pill-accent' : ''));
     badges.appendChild(makePill(evidenceLabel(item.evidence_status), evidencePillClass(item.evidence_status)));
@@ -2601,6 +3259,167 @@
         sumText && sumText !== whyText ? el('p', { className: 'meta-caption', text: sumText }) : null,
       ])
     );
+
+    // 1.5 GitHub Commit <-> Release Lifecycle Section ("修没修" vs "现在能升级了")
+    if (item.github_release_status && (item.source_type === 'horizon_github_commit' || item.github_stream === 'commit')) {
+      const rs = item.github_release_status;
+      const relList = Array.isArray(rs.later_releases) ? rs.later_releases : [];
+      const relState = String(rs.release_state || 'unreleased');
+      const brTxt = rs.branch && rs.branch !== 'default' ? rs.branch : tr('主分支', 'default branch');
+      const isDefaultBr = rs.is_default_branch !== false;
+      const statusNodes = [];
+      if (relList.length) {
+        let leadMsg = '';
+        if (relState === 'confirmed_stable') {
+          leadMsg = tr(
+            '正式 Release Notes 已确认提及本提交的 PR/SHA，现在可评估升级：',
+            'An official stable Release explicitly mentions this commit PR/SHA — ready to evaluate upgrade:'
+          );
+        } else if (relState === 'confirmed_prerelease') {
+          leadMsg = tr(
+            '仅在预发布版本（Pre-release）Release Notes 中提及该修复，生产环境请谨慎升级：',
+            'Mentioned only in a Pre-release so far — evaluate before upgrading production:'
+          );
+        } else if (!isDefaultBr) {
+          leadMsg = tr(
+            `当前提交来自非默认分支（${brTxt}），同仓存在后续 Release，但 Release Notes 未提及本提交且分支包含关系未确认，请自行核对：`,
+            `This commit is on non-default branch (${brTxt}). Newer Release(s) exist, but branch inclusion is unverified — check Release Notes:`
+          );
+        } else {
+          leadMsg = tr(
+            '提交后同仓库发布了新的 Release，但 Release Notes 未直接提及本提交的 SHA/PR，请点开核对是否已包含：',
+            'Newer Release(s) shipped after this commit, but Release Notes did not cite this SHA/PR — verify inclusion:'
+          );
+        }
+        statusNodes.push(el('p', { className: 'meta-caption', text: leadMsg }));
+        statusNodes.push(
+          el(
+            'div',
+            { className: 'compact-list' },
+            relList.map((rel) =>
+              el('div', { className: 'badge-row' }, [
+                el('button', {
+                  type: 'button',
+                  className: 'table-action-btn',
+                  text: `${rel.tag ? `[${rel.tag}] ` : ''}${rel.title || rel.orig_title}`,
+                  onClick: (ev) => openEvidenceDrawer(rel.item_id, ev.currentTarget),
+                }),
+                rel.matched_in_notes
+                  ? makePill(
+                      rel.is_prerelease
+                        ? tr(
+                            `预发布 Notes 已提及 ${(rel.matched_refs || []).join(' ')}`.trim(),
+                            `In Pre-release Notes ${(rel.matched_refs || []).join(' ')}`.trim()
+                          )
+                        : tr(
+                            `正式版 Notes 已确认 ${(rel.matched_refs || []).join(' ')}`.trim(),
+                            `Confirmed in Release Notes ${(rel.matched_refs || []).join(' ')}`.trim()
+                          ),
+                      rel.is_prerelease ? 'pill-accent' : 'pill-ok'
+                    )
+                  : makePill(
+                      !isDefaultBr
+                        ? tr('后续发版 · 分支关联未确认', 'Later release · Branch unverified')
+                        : tr('后续发版 · 未在 Notes 提及', 'Later release · Unconfirmed in Notes'),
+                      'pill-warn'
+                    ),
+              ])
+            )
+          )
+        );
+      } else {
+        statusNodes.push(
+          el('p', {
+            text: tr(
+              `代码已合入 ${rs.repo || ''}（${brTxt}），尚未发现更新的正式 Release（暂未发版，不可直接按发版升级）。`,
+              `Merged to ${rs.repo || ''} (${brTxt}); no newer official Release found yet (unreleased).`
+            ),
+          })
+        );
+        if (rs.releases_subscribed) {
+          statusNodes.push(
+            el('p', {
+              className: 'meta-caption',
+              text: tr(
+                '已分开订阅该仓库的 GitHub Releases，正式发版后将自动提醒「现在能升级了」。',
+                'GitHub Releases is already subscribed for this repo; you will be alerted when a new version ships.'
+              ),
+            })
+          );
+        } else if (!state.publicShowcase && rs.repo) {
+          statusNodes.push(
+            el('button', {
+              type: 'button',
+              className: 'btn-secondary btn-sm',
+              text: tr(`一键补充订阅 ${rs.repo} Releases（发版提醒升级）`, `Subscribe to ${rs.repo} Releases (Upgrade alerts)`),
+              onClick: async (ev) => {
+                const btn = ev.currentTarget;
+                btn.disabled = true;
+                try {
+                  const res = await apiJson('/api/sources/manual', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      kind: 'horizon_github_release',
+                      name: `${rs.repo} Releases`,
+                      target: rs.repo,
+                      tags: ['github-oss'],
+                    }),
+                  });
+                  showToast(res.verification || tr(`已订阅 ${rs.repo} Releases`, `Subscribed to ${rs.repo} Releases`));
+                  openEvidenceDrawer(item.item_id, btn);
+                } catch (err) {
+                  showToast(tr(`订阅失败：${err.message}`, `Subscribe failed: ${err.message}`));
+                  btn.disabled = false;
+                }
+              },
+            })
+          );
+        }
+      }
+      body.appendChild(
+        el('div', { className: 'drawer-section' }, [
+          el('h3', { className: 'drawer-sec-title', text: tr('发版状态追踪（修没修 → 能升级了吗）', 'Release Status (Fixed → Upgradeable?)') }),
+          el('div', { className: 'score-breakdown-box' }, statusNodes),
+        ])
+      );
+    }
+
+    if ((item.source_type === 'horizon_github_release' || item.github_stream === 'release') && Array.isArray(item.tracked_commits) && item.tracked_commits.length) {
+      body.appendChild(
+        el('div', { className: 'drawer-section' }, [
+          el('h3', {
+            className: 'drawer-sec-title',
+            text: tr('发版前追踪到的同仓提交（核对修复是否已发版）', 'Tracked Commits Prior to This Release'),
+          }),
+          el(
+            'div',
+            { className: 'compact-list' },
+            item.tracked_commits.map((tc) =>
+              el('div', { className: 'badge-row' }, [
+                tc.item_id
+                  ? el('button', {
+                      type: 'button',
+                      className: 'table-action-btn',
+                      text: `${tc.short_sha ? `[${tc.short_sha}] ` : ''}${tc.title || tc.orig_title}`,
+                      onClick: (ev) => openEvidenceDrawer(tc.item_id, ev.currentTarget),
+                    })
+                  : el('span', { text: `${tc.short_sha ? `[${tc.short_sha}] ` : ''}${tc.title || tc.orig_title}` }),
+                tc.matched_in_notes
+                  ? makePill(
+                      tr(
+                        `Release Notes 已确认 ${(tc.matched_refs || []).join(' ')}`.trim(),
+                        `Confirmed in Notes ${(tc.matched_refs || []).join(' ')}`.trim()
+                      ),
+                      'pill-ok'
+                    )
+                  : makePill(tr('发版前已合入（请核对 Notes）', 'Pre-release commit'), ''),
+              ])
+            )
+          ),
+        ])
+      );
+    }
 
     // 2. Verifiable Facts with strict S1..Sn audit
     const facts = Array.isArray(a.facts) ? a.facts : [];
@@ -2694,6 +3513,7 @@
         sb.hn_boost > 0 ? makePill(tr(`社区热度 +${Number(sb.hn_boost).toFixed(1)}`, `Community +${Number(sb.hn_boost).toFixed(1)}`), '') : null,
         sb.cross_source_boost > 0 ? makePill(tr(`多源交叉 +${Number(sb.cross_source_boost).toFixed(1)}`, `Cross-Source +${Number(sb.cross_source_boost).toFixed(1)}`), 'pill-ok') : null,
         sb.diff_boost > 0 ? makePill(tr(`页面变更 +${Number(sb.diff_boost).toFixed(1)}`, `Page Diff +${Number(sb.diff_boost).toFixed(1)}`), 'pill-p0') : null,
+        sb.tracked_release_boost > 0 ? makePill(tr(`关联已追踪提交 +${Number(sb.tracked_release_boost).toFixed(1)}`, `Tracked Fix Release +${Number(sb.tracked_release_boost).toFixed(1)}`), 'pill-ok') : null,
         sb.source_bias ? makePill(tr(`信源反馈 ${sb.source_bias > 0 ? '+' : ''}${Number(sb.source_bias).toFixed(2)}`, `Source Bias ${sb.source_bias > 0 ? '+' : ''}${Number(sb.source_bias).toFixed(2)}`), sb.source_bias > 0 ? 'pill-ok' : 'pill-warn') : null,
         sb.tag_bias ? makePill(tr(`标签反馈 ${sb.tag_bias > 0 ? '+' : ''}${Number(sb.tag_bias).toFixed(2)}`, `Tag Bias ${sb.tag_bias > 0 ? '+' : ''}${Number(sb.tag_bias).toFixed(2)}`), sb.tag_bias > 0 ? 'pill-ok' : 'pill-warn') : null,
         sb.llm_score != null ? makePill(tr(`原始模型分 ${Number(sb.llm_score).toFixed(2)}`, `LLM Raw ${Number(sb.llm_score).toFixed(2)}`), 'pill-accent') : null,
@@ -3045,6 +3865,7 @@
     body.appendChild(form);
     backdrop.classList.remove('is-hidden');
     modal.classList.remove('is-hidden');
+    syncOverlayScrollLock();
     inputEl.focus();
   }
 
@@ -3053,15 +3874,18 @@
     const backdrop = $('muteKwBackdrop');
     if (modal) modal.classList.add('is-hidden');
     if (backdrop) backdrop.classList.add('is-hidden');
+    syncOverlayScrollLock();
     if (state.lastFocusBeforeDrawer && typeof state.lastFocusBeforeDrawer.focus === 'function') {
       state.lastFocusBeforeDrawer.focus();
     }
   }
 
   async function openChannelDrawer(triggerEl) {
+    setMobileToolsOpen(false);
     state.lastFocusBeforeDrawer = triggerEl || document.activeElement;
     $('channelBackdrop').classList.remove('is-hidden');
     $('channelDrawer').classList.remove('is-hidden');
+    syncOverlayScrollLock();
     $('channelDrawerCloseBtn').focus();
     await refreshChannelDrawer();
   }
@@ -3069,6 +3893,7 @@
   function closeChannelDrawer() {
     $('channelBackdrop').classList.add('is-hidden');
     $('channelDrawer').classList.add('is-hidden');
+    syncOverlayScrollLock();
     if (state.lastFocusBeforeDrawer && typeof state.lastFocusBeforeDrawer.focus === 'function') {
       state.lastFocusBeforeDrawer.focus();
     }
@@ -3082,6 +3907,248 @@
     try {
       const [prof, ops] = await Promise.all([apiJson('/api/profile'), apiJson('/api/ops/status')]);
       clearEl(body);
+
+      // Section 0: My Work Context ("What I'm Building, Specific Focus, Goals & Constraints")
+      const wc = (prof && prof.work_context) || {};
+      let activeDocName = String(wc.source_doc_name || '');
+      const wcRole = el('input', {
+        type: 'text',
+        value: wc.role_title || '',
+        placeholder: tr('例：AI 基础设施创业者 / 研发负责人 / 投研分析师', 'e.g. AI Infra Founder / Staff Engineer / Analyst'),
+      });
+      const wcProjects = el('textarea', {
+        rows: '2',
+        placeholder: tr('例：正在打磨多模型 API 网关与桌面端接入助手，重点解决低延迟和稳定性', 'e.g. Building a multi-model API gateway & desktop companion'),
+      });
+      wcProjects.value = wc.current_projects || '';
+      const wcSpecificFocus = el('textarea', {
+        rows: '3',
+        placeholder: tr(
+          '例：重点关注 Coding Agent 多代理编排、MCP 安全漏洞、推理引擎降本方案，想知道哪些值得直接接入、哪些可以跳过',
+          'e.g. Specifically tracking Coding Agent orchestration, MCP security, and inference cost cuts; want adopt-vs-skip verdicts'
+        ),
+      });
+      wcSpecificFocus.value = wc.specific_focus || '';
+      const wcGoals = el('textarea', {
+        rows: '2',
+        placeholder: tr('例：评估新模型上线优先级、跟踪大厂降价对毛利影响、决定下季度技术选型', 'e.g. Prioritize model onboarding, watch API pricing moves'),
+      });
+      wcGoals.value = wc.current_goals || '';
+      const wcEntities = el('input', {
+        type: 'text',
+        value: Array.isArray(wc.focus_entities) ? wc.focus_entities.join(', ') : '',
+        placeholder: tr('逗号分隔：OpenAI, Anthropic, DeepSeek, MCP, vLLM', 'Comma-separated: OpenAI, Anthropic, DeepSeek, MCP'),
+      });
+      const wcRisks = el('input', {
+        type: 'text',
+        value: wc.constraints_or_risks || '',
+        placeholder: tr('例：严守合规与风控、控制推理成本、不盲追纯概念', 'e.g. Strict compliance, control inference spend'),
+      });
+      const wcStatus = el('span', {
+        className: 'meta-caption',
+        text: wc.is_filled
+          ? tr(
+              activeDocName ? `已生效 · 最近导入：${activeDocName}` : '已生效：AI 建议已结合你的个人背景',
+              activeDocName ? `Active · imported from ${activeDocName}` : 'Active in AI advice & briefings'
+            )
+          : tr('尚未填写', 'Not filled yet'),
+      });
+
+      const docStatusEl = el('p', {
+        className: 'work-doc-status',
+        text: activeDocName
+          ? tr(`上次自动填表来源：${activeDocName}（可重新上传覆盖或直接手动编辑）`, `Last imported from ${activeDocName} (re-upload or edit manually)`)
+          : '',
+      });
+      const docFileInput = el('input', {
+        type: 'file',
+        className: 'work-doc-file-input',
+        accept: '.md,.markdown,.txt,.pdf,.docx,.json,.yaml,.yml,.csv,.tsv,.html,.htm,.rst,.org',
+        'aria-label': tr('选择个人文档自动填入表格', 'Choose personal document to auto-fill form'),
+      });
+      const docPickBtn = el('button', {
+        type: 'button',
+        className: 'btn-secondary btn-sm',
+        text: tr('上传个人文档自动填表', 'Upload Doc to Auto-Fill'),
+        onClick: () => docFileInput.click(),
+      });
+
+      const formInputs = [wcRole, wcProjects, wcSpecificFocus, wcGoals, wcEntities, wcRisks];
+      async function handlePersonalDocUpload(file) {
+        if (!file) return;
+        if (file.size > 2 * 1024 * 1024) {
+          docStatusEl.className = 'work-doc-status is-err';
+          docStatusEl.textContent = tr('文件超过 2 MB 上限，请精简后重新上传。', 'File exceeds the 2 MB limit.');
+          return;
+        }
+        docPickBtn.disabled = true;
+        docStatusEl.className = 'work-doc-status';
+        docStatusEl.textContent = tr(`正在用 AI 解析《${file.name}》并自动填入下方表格...`, `Parsing "${file.name}" to auto-fill the form...`);
+        try {
+          const fd = new FormData();
+          fd.append('file', file);
+          fd.append('lang', I18N.getLang());
+          fd.append('use_llm', 'true');
+          const parsed = await apiJson('/api/profile/parse-document', {
+            method: 'POST',
+            body: fd,
+          });
+          const extracted = (parsed && parsed.work_context) || {};
+          activeDocName = String(parsed.source_doc_name || file.name || '');
+          const fieldPairs = [
+            [wcRole, extracted.role_title || ''],
+            [wcProjects, extracted.current_projects || ''],
+            [wcSpecificFocus, extracted.specific_focus || ''],
+            [wcGoals, extracted.current_goals || ''],
+            [wcEntities, Array.isArray(extracted.focus_entities) ? extracted.focus_entities.join(', ') : ''],
+            [wcRisks, extracted.constraints_or_risks || ''],
+          ];
+          for (const [inp, val] of fieldPairs) {
+            if (val) {
+              inp.value = val;
+              inp.classList.add('is-autofilled');
+            } else {
+              inp.classList.remove('is-autofilled');
+            }
+          }
+          const modeTxt = parsed.extraction_mode === 'llm'
+            ? tr('AI 识别填表', 'AI extracted')
+            : tr('结构化规则解析', 'Structured parser');
+          const warnTxt = Array.isArray(parsed.warnings) && parsed.warnings.length ? `（${parsed.warnings[0]}）` : '';
+          docStatusEl.className = 'work-doc-status is-ok';
+          docStatusEl.textContent = `${modeTxt} · ${parsed.extraction_summary || tr('已自动填入下方表格，可核对微调后点击保存。', 'Form auto-filled; review and save.')}${warnTxt}`;
+          wcStatus.className = 'meta-caption is-pending-save';
+          wcStatus.textContent = tr('已自动填表 · 待点击保存生效', 'Auto-filled · Save to apply');
+        } catch (err) {
+          docStatusEl.className = 'work-doc-status is-err';
+          docStatusEl.textContent = tr(`文档解析失败：${err.message}`, `Document parse failed: ${err.message}`);
+        } finally {
+          docPickBtn.disabled = false;
+          docFileInput.value = '';
+        }
+      }
+
+      docFileInput.addEventListener('change', () => {
+        const f = docFileInput.files && docFileInput.files[0];
+        if (f) handlePersonalDocUpload(f);
+      });
+
+      const dropzone = el('div', { className: 'work-doc-dropzone' }, [
+        el('div', { className: 'work-doc-drop-top' }, [
+          el('span', { className: 'work-doc-drop-title', text: tr('方式一：上传个人文档，AI 自动填入下方表格', 'Option 1: Upload Personal Document to Auto-Fill') }),
+          docPickBtn,
+        ]),
+        el('p', {
+          className: 'work-doc-drop-hint',
+          text: tr(
+            '支持拖拽或选择 .md / .txt / .pdf / .docx / .json / .csv（≤ 2 MB）。仅在内存提取你关注的方向与项目填入表单，不落盘，也可直接手动填写下方表格。',
+            'Drag or pick .md / .txt / .pdf / .docx / .json / .csv (<= 2 MB). Parsed in memory to fill the form below; you can also edit any field manually.'
+          ),
+        }),
+        docFileInput,
+        docStatusEl,
+      ]);
+      dropzone.addEventListener('dragover', (ev) => {
+        ev.preventDefault();
+        dropzone.classList.add('is-dragover');
+      });
+      dropzone.addEventListener('dragleave', () => {
+        dropzone.classList.remove('is-dragover');
+      });
+      dropzone.addEventListener('drop', (ev) => {
+        ev.preventDefault();
+        dropzone.classList.remove('is-dragover');
+        const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+        if (f) handlePersonalDocUpload(f);
+      });
+
+      const clearWorkBtn = el('button', {
+        type: 'button',
+        className: 'btn-ghost btn-sm',
+        text: tr('清空表格', 'Clear Form'),
+        onClick: () => {
+          formInputs.forEach((inp) => {
+            inp.value = '';
+            inp.classList.remove('is-autofilled');
+          });
+          activeDocName = '';
+          docStatusEl.className = 'work-doc-status';
+          docStatusEl.textContent = tr('已清空表单，点击保存即可清除已保存的个人关注。', 'Form cleared; click Save to clear stored context.');
+        },
+      });
+      const saveWorkBtn = el('button', {
+        type: 'submit',
+        className: 'btn-primary btn-sm',
+        text: tr('保存并生成 AI 具体建议', 'Save & Generate AI Advice'),
+      });
+      const secWorkCtx = el('section', { className: 'channel-section' }, [
+        el('div', { className: 'channel-sec-head' }, [
+          el('h3', { className: 'drawer-sec-title', text: tr('0. 我的个人关注与在研项目（AI 决策建议依据）', '0. My Personal Focus & Active Work (AI Advice Basis)') }),
+          wcStatus,
+        ]),
+        dropzone,
+        el(
+          'form',
+          {
+            className: 'work-ctx-form',
+            onSubmit: async (ev) => {
+              ev.preventDefault();
+              saveWorkBtn.disabled = true;
+              const origSaveTxt = saveWorkBtn.textContent;
+              saveWorkBtn.textContent = tr('保存并生成 AI 建议中...', 'Saving & generating AI advice...');
+              try {
+                const updated = await apiJson('/api/profile/context', {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    role_title: wcRole.value.trim(),
+                    current_projects: wcProjects.value.trim(),
+                    specific_focus: wcSpecificFocus.value.trim(),
+                    current_goals: wcGoals.value.trim(),
+                    focus_entities: wcEntities.value.trim(),
+                    constraints_or_risks: wcRisks.value.trim(),
+                    source_doc_name: activeDocName,
+                  }),
+                });
+                formInputs.forEach((inp) => inp.classList.remove('is-autofilled'));
+                const filled = Boolean(updated && updated.work_context && updated.work_context.is_filled);
+                wcStatus.className = 'meta-caption';
+                wcStatus.textContent = filled
+                  ? tr('已保存 · 正在结合 LLM 生成专属建议', 'Saved · generating tailored AI advice')
+                  : tr('已清空个人关注背景', 'Cleared personal context');
+                state.synthesisAutoDoneKeys.clear();
+                await loadOverview();
+                if (filled) {
+                  const aiSyn = await triggerOverviewAiSynthesis({ silent: false, hoursAgo: state.hoursAgo });
+                  if (aiSyn) {
+                    wcStatus.textContent = aiSyn.synthesis_mode === 'llm'
+                      ? tr('已生效 · AI 具体决策建议已更新', 'Active · AI direct advice ready')
+                      : tr('已保存并生效', 'Saved & active');
+                  }
+                } else {
+                  showToast(tr('已清空个人关注背景', 'Cleared personal context'));
+                }
+                if (state.workspace === 'briefing') loadBriefingWorkspace();
+              } catch (err) {
+                showToast(tr(`保存失败：${err.message}`, `Save failed: ${err.message}`));
+              } finally {
+                saveWorkBtn.disabled = false;
+                saveWorkBtn.textContent = origSaveTxt;
+              }
+            },
+          },
+          [
+            el('label', { className: 'work-ctx-field' }, [el('span', { text: tr('身份 / 角色', 'Role / Identity') }), wcRole]),
+            el('label', { className: 'work-ctx-field' }, [el('span', { text: tr('正在做的事情 / 项目', 'Current Projects / Work') }), wcProjects]),
+            el('label', { className: 'work-ctx-field' }, [el('span', { text: tr('我具体关注什么 / 重点追踪方向与问题', 'What I Specifically Focus On & Key Questions') }), wcSpecificFocus]),
+            el('label', { className: 'work-ctx-field' }, [el('span', { text: tr('当前最关心的目标或要做的决策', 'Key Goals & Decisions') }), wcGoals]),
+            el('label', { className: 'work-ctx-field' }, [el('span', { text: tr('核心关注技术栈 / 竞品 / 实体', 'Focus Entities / Stack') }), wcEntities]),
+            el('label', { className: 'work-ctx-field' }, [el('span', { text: tr('约束条件 / 风险红线（选填）', 'Constraints / Risk Guardrails') }), wcRisks]),
+            el('div', { className: 'panel-tools' }, [saveWorkBtn, clearWorkBtn]),
+          ]
+        ),
+      ]);
+      body.appendChild(secWorkCtx);
 
       // Section 1: My Focus Channels (Toggle + Weight Slider + Keywords)
       const secTopics = el('section', { className: 'channel-section' }, [
@@ -3225,10 +4292,9 @@
       secMute.appendChild(msChips);
       body.appendChild(secMute);
 
-      // Section 3: Daily LLM Budget Cap, Push Thresholds & Model Backend
+      // Section 3: Push Thresholds & Model Backend (daily LLM call cap removed)
       const pol = (ops && ops.delivery_policy) || {};
       const usage = (ops && ops.llm_usage_today) || {};
-      const capIn = el('input', { type: 'number', min: '0', max: '1000', value: String(pol.daily_llm_call_cap ?? 120) });
       const p2In = el('input', { type: 'number', min: '0', max: '10', step: '0.5', value: String(pol.p2_threshold ?? 4.5) });
       const provSel = el('select', {}, [
         el('option', { value: 'aurelis', text: tr('Aurelis API（按量中转）', 'Aurelis API (Pay-as-you-go)') }),
@@ -3275,41 +4341,40 @@
 
       const secBudget = el('section', { className: 'channel-section' }, [
         el('div', { className: 'channel-sec-head' }, [
-          el('h3', { className: 'drawer-sec-title', text: tr('3. 模型后端与每日调用预算', '3. Model Backend & Daily Budget') }),
+          el('h3', { className: 'drawer-sec-title', text: tr('3. 模型后端与精析阈值', '3. Model Backend & Analysis Threshold') }),
           el('span', {
             className: 'meta-mono',
-            text: tr(`今日已用 ${usage.calls || 0} 次 · ${(usage.total_tokens || 0).toLocaleString()} tok`, `Today: ${usage.calls || 0} calls · ${(usage.total_tokens || 0).toLocaleString()} tok`),
+            text: tr(`今日已用 ${usage.calls || 0} 次 · ${(usage.total_tokens || 0).toLocaleString()} tok（不限次）`, `Today: ${usage.calls || 0} calls · ${(usage.total_tokens || 0).toLocaleString()} tok (unlimited)`),
           }),
         ]),
         el('div', { className: 'channel-budget-grid' }, [
-          el('label', { className: 'channel-field' }, [el('span', { text: tr('每日 LLM 总调用上限（超限降级免费摘要）', 'Daily LLM Call Cap (0=unlimited)') }), capIn]),
-          el('label', { className: 'channel-field' }, [el('span', { text: tr('进大模型精析最低初分（越高越省额度）', 'Min Pre-Score for LLM') }), p2In]),
+          el('label', { className: 'channel-field' }, [el('span', { text: tr('进大模型精析最低初分', 'Min Pre-Score for LLM') }), p2In]),
           el('label', { className: 'channel-field' }, [el('span', { text: tr('分析模型后端', 'Analysis Provider') }), provSel]),
           el('label', { className: 'channel-field' }, [el('span', { text: tr('Antigravity 模型档位（零工具沙箱隔离）', 'Antigravity Model (Zero-Tool Sandbox)') }), agyModelIn]),
         ]),
         el('label', { className: 'channel-topic-toggle' }, [
           agyFbChk,
-          el('span', { text: tr('Antigravity 限额用尽时允许回退付费 Aurelis（默认关闭，仅降级本机免费摘要）', 'Allow fallback to paid Aurelis when Ultra quota hits limit (default OFF)') }),
+          el('span', { text: tr('Antigravity 限额用尽时允许回退付费 Aurelis（默认关闭，仅降级本机摘要）', 'Allow fallback to paid Aurelis when Ultra quota hits limit (default OFF)') }),
         ]),
         el('div', { className: 'panel-tools' }, [
           el('button', {
             type: 'button',
             className: 'btn-primary btn-sm',
-            text: tr('保存预算与模型设置', 'Save Budget & Model Settings'),
+            text: tr('保存模型设置', 'Save Model Settings'),
             onClick: async () => {
               try {
                 await apiJson('/api/delivery/settings', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
-                    daily_llm_call_cap: Number(capIn.value),
+                    daily_llm_call_cap: 0,
                     p2_threshold: Number(p2In.value),
                     llm_provider: provSel.value,
                     agy_model: agyModelIn.value || 'gemini-4-hydrogen-low',
                     agy_fallback_to_aurelis: agyFbChk.checked,
                   }),
                 });
-                showToast(tr('已保存模型后端与每日预算上限', 'Saved model backend & daily budget'));
+                showToast(tr('已保存模型后端与精析设置', 'Saved model backend & analysis settings'));
                 await refreshChannelDrawer();
               } catch (err) {
                 showToast(tr(`保存失败：${err.message}`, `Save failed: ${err.message}`));
@@ -3646,7 +4711,7 @@
         el('div', { className: 'compact-row' }, [
           el('div', { className: 'compact-main' }, [
             el('span', { className: 'compact-title', text: s.name }),
-            el('span', { className: 'compact-sub', text: `${s.kind} · ${s.repo || s.channel || s.subreddit || s.url}` }),
+            el('span', { className: 'compact-sub', text: `${s.kind} · ${s.repo ? `${s.repo}${s.branch ? `@${s.branch}` : ''}` : (s.channel || s.subreddit || s.url)}` }),
             s.disabled_reason && s.enabled === false ? el('span', { className: 'cov-gap-note is-warn', text: s.disabled_reason }) : null,
             h && h.last_error ? el('span', { className: 'cov-gap-note is-blind', text: h.last_error }) : null,
           ]),
@@ -3759,6 +4824,12 @@
     ]);
     wrap.appendChild(metaRow);
 
+    if (brief.overall_synthesis && (brief.overall_synthesis.overall_judgment || (brief.overall_synthesis.trends || []).length)) {
+      const briefSynHost = el('div', { className: 'brief-synthesis-wrap synthesis-body' });
+      renderSynthesisBlock(briefSynHost, brief.overall_synthesis, { isPublic: state.publicShowcase });
+      wrap.appendChild(briefSynHost);
+    }
+
     const sections = Array.isArray(brief.sections) ? brief.sections : [];
     if (!sections.length) {
       wrap.appendChild(el('pre', { className: 'qa-answer-pre', text: brief.markdown || tr('暂无内容', 'No content') }));
@@ -3850,6 +4921,9 @@
 
     const feed = $('entityTimelineList');
     clearEl(feed);
+    if (data.overall_judgment) {
+      feed.appendChild(el('div', { className: 'entity-judgment-banner', text: data.overall_judgment }));
+    }
     const events = data.events || [];
     if (!events.length) {
       feed.appendChild(el('p', {
@@ -4245,7 +5319,7 @@
       onHoverNode: (nodeId, candidates) => {
         state.spatialHoveredId = nodeId || '';
         state.spatialHoveredCandidates = Array.isArray(candidates) ? candidates : [];
-        renderSpatial4dHoverHud();
+        scheduleSpatialHoverHudUpdate();
       },
       onClickNode: (nodeId) => {
         if (nodeId) {
@@ -4709,8 +5783,12 @@
       const st = pano.stats;
       const latestDayStr = spatialFormatDayLabel(pano.maxTs);
       const isIncompleteToday = st.peakDay.label === latestDayStr;
+      const overviewHl = state.overview && state.overview.overall_synthesis && state.overview.overall_synthesis.headline;
       sumBar.appendChild(
         el('div', { className: 'spatial-4d-kpi-strip' }, [
+          overviewHl
+            ? el('span', { className: 'spatial-4d-kpi', text: overviewHl })
+            : null,
           el('span', {
             className: 'spatial-4d-kpi',
             text: tr(
@@ -4781,20 +5859,24 @@
     }
 
     if (phaseBadge && pano) {
-      clearEl(phaseBadge);
-      const modeLbl = pano.projection === 'prism' ? tr('4D 时空棱镜', '4D Space-Time Prism') : tr('4D 全局星盘', '4D Global Astrolabe');
-      const basisLbl = pano.basis === 'collected'
-        ? tr('采集波次', 'Collected')
-        : (pano.usePiecewise72h ? tr('发布演化 · 近72h展宽', 'Published · 72h Expanded') : tr('发布演化', 'Published'));
-      const sliceLbl = pano.timeMode === 'slice' ? tr('切片窗口', 'Time Slice') : tr('累计 ≤T', 'Cumulative ≤T');
-      phaseBadge.appendChild(el('div', { className: 'spatial-phase-title', text: `${modeLbl} · ${basisLbl} · ${sliceLbl}` }));
-      phaseBadge.appendChild(
-        el('div', { className: 'spatial-phase-legend' }, [
-          el('span', { className: 'sp-dot-lbl is-p0', text: tr('P0 爆点 / 红弧=同事件簇', 'P0 Critical / Red arc = Cluster') }),
-          el('span', { className: 'sp-dot-lbl is-p1', text: tr('P1 重点 / 琥珀弧=实体时序(非因果)', 'P1 Priority / Amber = Entity sequence') }),
-          el('span', { className: 'sp-dot-lbl is-p2', text: tr('P2 常规', 'P2 Regular') }),
-        ])
-      );
+      const phaseSig = `${I18N.getLang()}|${pano.projection}|${pano.basis}|${pano.usePiecewise72h ? 1 : 0}|${pano.timeMode}`;
+      if (phaseSig !== state.spatial4dPhaseSig) {
+        state.spatial4dPhaseSig = phaseSig;
+        clearEl(phaseBadge);
+        const modeLbl = pano.projection === 'prism' ? tr('4D 时空棱镜', '4D Space-Time Prism') : tr('4D 全局星盘', '4D Global Astrolabe');
+        const basisLbl = pano.basis === 'collected'
+          ? tr('采集波次', 'Collected')
+          : (pano.usePiecewise72h ? tr('发布演化 · 近72h展宽', 'Published · 72h Expanded') : tr('发布演化', 'Published'));
+        const sliceLbl = pano.timeMode === 'slice' ? tr('切片窗口', 'Time Slice') : tr('累计 ≤T', 'Cumulative ≤T');
+        phaseBadge.appendChild(el('div', { className: 'spatial-phase-title', text: `${modeLbl} · ${basisLbl} · ${sliceLbl}` }));
+        phaseBadge.appendChild(
+          el('div', { className: 'spatial-phase-legend' }, [
+            el('span', { className: 'sp-dot-lbl is-p0', text: tr('P0 爆点 / 红弧=同事件簇', 'P0 Critical / Red arc = Cluster') }),
+            el('span', { className: 'sp-dot-lbl is-p1', text: tr('P1 重点 / 琥珀弧=实体时序(非因果)', 'P1 Priority / Amber = Entity sequence') }),
+            el('span', { className: 'sp-dot-lbl is-p2', text: tr('P2 常规', 'P2 Regular') }),
+          ])
+        );
+      }
     }
 
     if (scrubber && pano) {
@@ -4820,27 +5902,49 @@
     }
 
     if (sparkEl && pano) {
-      clearEl(sparkEl);
-      const maxB = Math.max(1, ...pano.sparkBuckets);
-      pano.sparkBuckets.forEach((cnt, idx) => {
-        const bNorm = (idx + 0.5) / pano.sparkBuckets.length;
-        const active = pano.timeMode === 'slice'
-          ? (bNorm <= pano.timeCursor + 0.02 && bNorm >= Math.max(0, pano.timeCursor - SPATIAL_SLICE_WIDTH))
-          : (bNorm <= pano.timeCursor + 0.02);
-        const hPct = cnt > 0 ? Math.max(14, Math.round((cnt / maxB) * 100)) : 6;
-        const hasP0 = pano.sparkP0Buckets[idx] > 0;
-        const bar = el('span', {
-          className: `spatial-spark-bar ${active ? 'is-active' : ''} ${hasP0 ? 'has-p0' : ''}`.trim(),
+      const sparkSig = `${pano.sparkBuckets.join(',')}|${pano.sparkP0Buckets.join(',')}`;
+      const rebuildSpark = sparkSig !== state.spatial4dSparkSig || sparkEl.children.length !== pano.sparkBuckets.length;
+      if (rebuildSpark) {
+        state.spatial4dSparkSig = sparkSig;
+        clearEl(sparkEl);
+        const maxB = Math.max(1, ...pano.sparkBuckets);
+        const frag = document.createDocumentFragment();
+        pano.sparkBuckets.forEach((cnt, idx) => {
+          const bNorm = (idx + 0.5) / pano.sparkBuckets.length;
+          const active = pano.timeMode === 'slice'
+            ? (bNorm <= pano.timeCursor + 0.02 && bNorm >= Math.max(0, pano.timeCursor - SPATIAL_SLICE_WIDTH))
+            : (bNorm <= pano.timeCursor + 0.02);
+          const hPct = cnt > 0 ? Math.max(14, Math.round((cnt / maxB) * 100)) : 6;
+          const hasP0 = pano.sparkP0Buckets[idx] > 0;
+          const bar = el('span', {
+            className: `spatial-spark-bar ${active ? 'is-active' : ''} ${hasP0 ? 'has-p0' : ''}`.trim(),
+          });
+          bar.style.height = `${hPct}%`;
+          frag.appendChild(bar);
         });
-        bar.style.height = `${hPct}%`;
-        sparkEl.appendChild(bar);
-      });
+        sparkEl.appendChild(frag);
+      } else {
+        const bars = sparkEl.children;
+        for (let idx = 0; idx < bars.length; idx++) {
+          const bNorm = (idx + 0.5) / pano.sparkBuckets.length;
+          const active = pano.timeMode === 'slice'
+            ? (bNorm <= pano.timeCursor + 0.02 && bNorm >= Math.max(0, pano.timeCursor - SPATIAL_SLICE_WIDTH))
+            : (bNorm <= pano.timeCursor + 0.02);
+          bars[idx].classList.toggle('is-active', active);
+        }
+      }
     }
 
     if (ticksEl && pano) {
-      clearEl(ticksEl);
-      for (const tk of pano.timeTicks) {
-        ticksEl.appendChild(el('span', { className: 'spatial-4d-tick', text: tk.label }));
+      const ticksSig = `${I18N.getLang()}|${pano.timeTicks.map((tk) => tk.label).join('|')}`;
+      if (ticksSig !== state.spatial4dTicksSig) {
+        state.spatial4dTicksSig = ticksSig;
+        clearEl(ticksEl);
+        const frag = document.createDocumentFragment();
+        for (const tk of pano.timeTicks) {
+          frag.appendChild(el('span', { className: 'spatial-4d-tick', text: tk.label }));
+        }
+        ticksEl.appendChild(frag);
       }
     }
 
@@ -4867,7 +5971,7 @@
     );
   }
 
-  function renderSpatialIntelRail(forceList) {
+  function renderSpatialIntelRail(forceList, focusOnly) {
     const rail = $('spatialIntelRail');
     const focusBox = $('spatialRailFocus');
     const listBox = $('spatialRailList');
@@ -4943,6 +6047,7 @@
         : `EMPTY|${I18N.getLang()}`;
       if (forceList || focusSig !== state.spatialRailFocusSig) {
         state.spatialRailFocusSig = focusSig;
+        focusBox.scrollTop = 0;
         clearEl(focusBox);
         if (!focusItem) {
           focusBox.appendChild(el('span', { className: 'spatial-rail-focus-tag', text: tr('当前视野焦点', 'Current Focus') }));
@@ -4970,7 +6075,7 @@
               el('span', { className: 'sp-badge', text: focusItem.topicName }),
             ])
           );
-          focusBox.appendChild(el('h4', { className: 'spatial-hud-card-title', text: focusItem.title }));
+          focusBox.appendChild(el('h4', { className: 'spatial-hud-card-title', title: focusItem.title, text: focusItem.title }));
           const railReasons = renderMatchReasonsRow(
             focusItem.match_reasons || (focusItem.node && focusItem.node.match_reasons),
             'spatial-rail-reasons'
@@ -5056,8 +6161,26 @@
       }
     }
 
-    // 2. Synchronized Visible Signal Queue (fast pre-check + focus-preserving rebuild!)
+    // 2. Synchronized Visible Signal Queue (skipped on hover-only updates; throttled during 4D playback/scrubbing!)
+    if (focusOnly && !forceList) return;
     if (!listBox) return;
+    if (!forceList && (state.spatialTimePlaying || state.spatialScrubbing)) {
+      const nowMs = performance.now();
+      const waitMs = 120 - (nowMs - state.spatialRailListLastPaintMs);
+      if (waitMs > 0) {
+        if (!state.spatialRailListPendingTimer) {
+          state.spatialRailListPendingTimer = setTimeout(() => {
+            state.spatialRailListPendingTimer = 0;
+            renderSpatialIntelRail(false, false);
+          }, waitMs);
+        }
+        return;
+      }
+    }
+    if (state.spatialRailListPendingTimer) {
+      clearTimeout(state.spatialRailListPendingTimer);
+      state.spatialRailListPendingTimer = 0;
+    }
     let items = visibleAll;
     if (pano.highlightFilterActive || state.spatialRailPriorityOnly) {
       items = visibleAll.filter((x) => {
@@ -5080,14 +6203,7 @@
       pano.timeCursor >= 0.996 ? 'L' : Math.round(pano.timeCursor * 200),
     ].join('|');
     if (!forceList && fastKey === state.spatialRailFastKey) {
-      for (const node of Array.from(listBox.children)) {
-        if (node.dataset && node.dataset.railId) {
-          const act = node.dataset.railId === state.spatialHoveredId;
-          node.classList.toggle('is-active', act);
-          if (act) node.setAttribute('aria-current', 'true');
-          else node.removeAttribute('aria-current');
-        }
-      }
+      syncSpatialHoverActiveClasses();
       return;
     }
     state.spatialRailFastKey = fastKey;
@@ -5100,14 +6216,19 @@
     const topSlice = sorted.slice(0, 60);
     const sig = `${I18N.getLang()}|${sorted.length}|${topSlice.map((x) => x.id).join(',')}`;
     if (forceList || sig !== state.spatialRailListSig) {
+      state.spatialRailListLastPaintMs = performance.now();
       const prevFocusedId = (document.activeElement && listBox.contains(document.activeElement) && document.activeElement.dataset)
         ? (document.activeElement.dataset.railId || '')
         : '';
+      const prevScrollTop = listBox.scrollTop;
       state.spatialRailListSig = sig;
+      state.spatialRailRowById.clear();
+      state.spatialRailActiveRowEl = null;
       clearEl(listBox);
       if (!topSlice.length) {
         listBox.appendChild(el('p', { className: 'empty-hint', text: tr('当前筛选或时间片内暂无匹配信号。', 'No matching signals in this slice or filter.') }));
       } else {
+        const frag = document.createDocumentFragment();
         let restoreEl = null;
         for (const it of topSlice) {
           const tierCls = it.tier === 'P0' ? 'is-p0' : (it.tier === 'P1' ? 'is-p1' : 'is-p2');
@@ -5120,6 +6241,7 @@
               className: `spatial-rail-row ${isAct ? 'is-active' : ''}`.trim(),
               dataset: { railId: it.id },
               onMouseenter: () => {
+                if (performance.now() < state.spatialRailScrollingUntil) return;
                 if (state.holoEngine) state.holoEngine.setHoveredNode(it.id);
               },
               onFocus: () => {
@@ -5141,27 +6263,94 @@
               ]),
             ]
           );
-          if (isAct) row.setAttribute('aria-current', 'true');
+          if (isAct) {
+            row.setAttribute('aria-current', 'true');
+            state.spatialRailActiveRowEl = row;
+          }
+          state.spatialRailRowById.set(it.id, row);
           if (prevFocusedId && it.id === prevFocusedId) restoreEl = row;
-          listBox.appendChild(row);
+          frag.appendChild(row);
+        }
+        listBox.appendChild(frag);
+        if (prevScrollTop > 0 && !forceList) {
+          listBox.scrollTop = Math.min(prevScrollTop, Math.max(0, listBox.scrollHeight - listBox.clientHeight));
         }
         if (restoreEl) restoreEl.focus({ preventScroll: true });
       }
     }
   }
 
-  function renderSpatial4dHoverHud() {
-    renderSpatialIntelRail(false);
+  function syncSpatialHoverActiveClasses() {
+    const activeId = state.spatialHoveredId || '';
+    const nextRow = activeId ? (state.spatialRailRowById.get(activeId) || null) : null;
+    if (state.spatialRailActiveRowEl && state.spatialRailActiveRowEl !== nextRow) {
+      state.spatialRailActiveRowEl.classList.remove('is-active');
+      state.spatialRailActiveRowEl.removeAttribute('aria-current');
+    }
+    if (nextRow && nextRow !== state.spatialRailActiveRowEl) {
+      nextRow.classList.add('is-active');
+      nextRow.setAttribute('aria-current', 'true');
+    }
+    state.spatialRailActiveRowEl = nextRow;
+
+    const calloutLayer = $('spatialCalloutsLayer');
+    let nextPin = null;
+    if (calloutLayer && activeId) {
+      for (const child of calloutLayer.children) {
+        if (child.dataset && child.dataset.pinId === activeId) {
+          nextPin = child;
+          break;
+        }
+      }
+    }
+    if (state.spatialPinActiveEl && state.spatialPinActiveEl !== nextPin) {
+      state.spatialPinActiveEl.classList.remove('is-hovered');
+    }
+    if (nextPin && nextPin !== state.spatialPinActiveEl) {
+      nextPin.classList.add('is-hovered');
+    }
+    state.spatialPinActiveEl = nextPin;
+  }
+
+  const SPATIAL_HOVER_THROTTLE_MS = 55;
+
+  function scheduleSpatialHoverHudUpdate() {
+    syncSpatialHoverActiveClasses();
+    const now = performance.now();
+    const elapsed = now - state.spatialLastFocusPaintMs;
+    const flush = () => {
+      state.spatialHoverSyncTimer = 0;
+      if (state.spatialHoverSyncRaf) return;
+      state.spatialHoverSyncRaf = requestAnimationFrame(() => {
+        state.spatialHoverSyncRaf = 0;
+        state.spatialLastFocusPaintMs = performance.now();
+        renderSpatial4dHoverHud(true);
+      });
+    };
+    if (elapsed >= SPATIAL_HOVER_THROTTLE_MS) {
+      if (state.spatialHoverSyncTimer) {
+        clearTimeout(state.spatialHoverSyncTimer);
+        state.spatialHoverSyncTimer = 0;
+      }
+      flush();
+    } else if (!state.spatialHoverSyncTimer) {
+      state.spatialHoverSyncTimer = setTimeout(flush, Math.max(12, SPATIAL_HOVER_THROTTLE_MS - elapsed));
+    }
+  }
+
+  function renderSpatial4dHoverHud(focusOnly) {
+    renderSpatialIntelRail(false, Boolean(focusOnly));
     const hud = $('spatial4dHoverHud');
     const pano = state.spatialPanoCache;
     if (!hud) return;
-    clearEl(hud);
     const activeId = state.spatialHoveredId || '';
     const item = pano && activeId ? pano.itemById.get(activeId) : null;
     if (isSpatialRailVisible() || !item || !item.visibleAtT || state.spatialMode !== 'panorama') {
-      hud.classList.add('is-hidden');
+      if (!hud.classList.contains('is-hidden')) hud.classList.add('is-hidden');
+      if (hud.firstChild) clearEl(hud);
       return;
     }
+    clearEl(hud);
     hud.classList.remove('is-hidden');
     const n = item.node;
     const tierCls = item.tier === 'P0' ? 'is-p0' : (item.tier === 'P1' ? 'is-p1' : 'is-p2');
@@ -5492,7 +6681,8 @@
       term.setAttribute('fill', solidCol);
 
       const shortTitle = item.title.length > 13 ? `${item.title.slice(0, 13)}…` : item.title;
-      const pinCls = `spatial-4d-pin ${b.tier === 'P0' ? 'is-p0' : (b.tier === 'P1' ? 'is-p1' : 'is-p2')} ${payload.hoveredId === b.id ? 'is-hovered' : ''}`.trim();
+      const isHoveredPin = state.spatialHoveredId === b.id;
+      const pinCls = `spatial-4d-pin ${b.tier === 'P0' ? 'is-p0' : (b.tier === 'P1' ? 'is-p1' : 'is-p2')} ${isHoveredPin ? 'is-hovered' : ''}`.trim();
       let pinBtn = existingPins.get(item.id);
       if (!pinBtn) {
         pinBtn = el(
@@ -5516,10 +6706,14 @@
       } else {
         if (pinBtn.className !== pinCls) pinBtn.className = pinCls;
       }
+      if (isHoveredPin) state.spatialPinActiveEl = pinBtn;
       pinBtn.style.transform = `translate(${chosenBox.x1.toFixed(1)}px, ${chosenBox.y1.toFixed(1)}px)`;
     }
     for (const [id, node] of existingPins.entries()) {
-      if (!activePinIds.has(id)) node.remove();
+      if (!activePinIds.has(id)) {
+        if (node === state.spatialPinActiveEl) state.spatialPinActiveEl = null;
+        node.remove();
+      }
     }
     for (const [id, gNode] of existingLeaders.entries()) {
       if (!activePinIds.has(id)) gNode.remove();
@@ -5527,6 +6721,7 @@
   }
 
   function stopSpatial4dPlayback() {
+    const wasPlaying = state.spatialTimePlaying;
     state.spatialTimePlaying = false;
     if (state.spatialPlayRaf) {
       cancelAnimationFrame(state.spatialPlayRaf);
@@ -5536,6 +6731,9 @@
     if (playBtn) {
       playBtn.textContent = t('holo.tlPlay');
       playBtn.setAttribute('aria-pressed', 'false');
+    }
+    if (wasPlaying && state.spatialPanoCache && state.spatialMode === 'panorama') {
+      renderSpatialIntelRail(false, false);
     }
   }
 
@@ -7091,6 +8289,7 @@
     const bd = $('qrModalBackdrop');
     if (modal) modal.classList.add('is-hidden');
     if (bd) bd.classList.add('is-hidden');
+    syncOverlayScrollLock();
     if (state.qrModalTimer) {
       clearInterval(state.qrModalTimer);
       state.qrModalTimer = null;
@@ -7267,6 +8466,7 @@
   }
 
   function openMobileQrModal(triggerEl) {
+    setMobileToolsOpen(false);
     state.lastFocusBeforeQrModal = triggerEl || document.activeElement;
     state.qrModalOpen = true;
     const modal = $('mobileQrModal');
@@ -7274,6 +8474,7 @@
     if (bd) bd.classList.remove('is-hidden');
     if (modal) {
       modal.classList.remove('is-hidden');
+      syncOverlayScrollLock();
       modal.focus();
     }
     refreshQrModalContent();
@@ -7411,9 +8612,12 @@
           ch.apprise && ch.apprise.enabled
             ? `Apprise: ${(ch.apprise.schemes || []).join(', ') || tr(`${ch.apprise.count}条`, `${ch.apprise.count} channels`)}`
             : tr('Apprise(手机通道): 未配置', 'Apprise (Mobile): Not configured'),
-          ch.apprise && ch.apprise.enabled ? 'pill-ok' : ''
+          ch.apprise && ch.apprise.enabled && !(ch.apprise.errors || []).length ? 'pill-ok' : ''
         )
       );
+      ((ch.apprise && ch.apprise.errors) || []).forEach((msg) => {
+        badges.appendChild(makePill(tr(`Apprise 无法投递 ${msg}`, `Apprise cannot deliver: ${msg}`), 'pill-danger'));
+      });
       badges.appendChild(
         makePill(
           ops.reddit_oauth_configured ? tr('Reddit OAuth: 已配置', 'Reddit OAuth: Configured') : tr('Reddit OAuth: 未配置', 'Reddit OAuth: Not configured'),
@@ -7644,7 +8848,24 @@
 
     $('corpusScopeSelect').addEventListener('change', (ev) => {
       state.scope = ev.target.value;
+      syncMobileToolsBadge();
+      setMobileToolsOpen(false);
       loadOverview();
+    });
+
+    const mobileToolsBtn = $('mobileToolsToggleBtn');
+    if (mobileToolsBtn) {
+      mobileToolsBtn.addEventListener('click', () => {
+        const topbar = document.querySelector('.topbar');
+        const isOpen = Boolean(topbar && topbar.classList.contains('is-tools-open'));
+        setMobileToolsOpen(!isOpen);
+      });
+    }
+    document.addEventListener('click', (ev) => {
+      const topbar = document.querySelector('.topbar');
+      if (topbar && topbar.classList.contains('is-tools-open') && !topbar.contains(ev.target)) {
+        setMobileToolsOpen(false);
+      }
     });
 
     $('themeToggleBtn').addEventListener('click', toggleTheme);
@@ -7689,11 +8910,13 @@
     });
 
     // Quick Search -> routes cleanly to Stream with FTS5
+    $('quickSearchInput').addEventListener('input', () => syncMobileToolsBadge());
     $('quickSearchInput').addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') {
         const val = ev.target.value.trim();
         $('facetQuery').value = val;
         $('facetScope').value = state.scope;
+        setMobileToolsOpen(false);
         switchWorkspace('stream');
       }
     });
@@ -7720,6 +8943,16 @@
     const topbarChBtn = $('topbarChannelsBtn');
     if (topbarChBtn) {
       topbarChBtn.addEventListener('click', (ev) => openChannelDrawer(ev.currentTarget));
+    }
+    const ovEditWorkBtn = $('overviewEditWorkCtxBtn');
+    if (ovEditWorkBtn) {
+      ovEditWorkBtn.addEventListener('click', (ev) => openChannelDrawer(ev.currentTarget));
+    }
+    const ovRefreshSynBtn = $('overviewRefreshSynthesisBtn');
+    if (ovRefreshSynBtn) {
+      ovRefreshSynBtn.addEventListener('click', () => {
+        triggerOverviewAiSynthesis({ silent: false, hoursAgo: state.hoursAgo });
+      });
     }
     if ($('channelDrawerCloseBtn')) $('channelDrawerCloseBtn').addEventListener('click', closeChannelDrawer);
     if ($('channelBackdrop')) $('channelBackdrop').addEventListener('click', closeChannelDrawer);
@@ -7815,6 +9048,18 @@
           btn.disabled = false;
           btn.textContent = t('hunter.manualSubmit');
         }
+      });
+    }
+
+    // Quadrant formula explainability disclosure toggle
+    const qFormulaBtn = $('quadrantFormulaBtn');
+    const qFormulaNote = $('quadrantFormulaNote');
+    if (qFormulaBtn && qFormulaNote) {
+      qFormulaBtn.addEventListener('click', () => {
+        const nextOpen = qFormulaNote.classList.contains('is-hidden');
+        qFormulaNote.classList.toggle('is-hidden', !nextOpen);
+        qFormulaBtn.setAttribute('aria-expanded', String(nextOpen));
+        qFormulaBtn.classList.toggle('is-active', nextOpen);
       });
     }
 
@@ -8090,6 +9335,8 @@
             ntfy_base_url: $('setNtfyUrlInput').value.trim(),
             ntfy_topic: $('setNtfyTopicInput').value.trim(),
           };
+          const ntfyAuth = $('setNtfyAuthInput').value.trim();
+          if (ntfyAuth) payload.ntfy_auth = ntfyAuth;
           const whTxt = $('setWebhookInput').value.trim();
           if (whTxt) payload.webhook_url = whTxt;
           const appTxt = $('setAppriseInput').value.trim();
@@ -8105,12 +9352,20 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
           });
+          $('setNtfyAuthInput').value = '';
           $('setAppriseInput').value = '';
           $('setRedditIdInput').value = '';
           $('setRedditSecretInput').value = '';
           renderOpsPanel(updatedOps);
           resBox.className = 'inline-notice is-ok';
           resBox.textContent = tr('推送策略、阈值与 0600 加密凭据已热更新保存。', 'Delivery policy, thresholds, and 0600 credentials saved.');
+          if (updatedOps.channels.ntfy.auth_hint) {
+            resBox.className = 'inline-notice is-error';
+            resBox.textContent += tr(
+              ` 注意：${updatedOps.channels.ntfy.auth_hint}。`,
+              ' Note: the ntfy token belongs to the previous address and is not sent to the new one. Enter the token again.'
+            );
+          }
           showToast(resBox.textContent);
         } catch (err) {
           resBox.className = 'inline-notice is-error';
@@ -8386,9 +9641,9 @@
     });
     const scrubber = $('spatial4dScrubber');
     if (scrubber) {
-      scrubber.addEventListener('input', () => {
-        stopSpatial4dPlayback();
-        state.spatialTimeCursor = Math.max(0, Math.min(1, Number(scrubber.value || 1000) / 1000));
+      const applyScrubFrame = (isLiveScrub) => {
+        state.spatialScrubRaf = 0;
+        state.spatialScrubbing = Boolean(isLiveScrub);
         const pano = spatialBuild4DLayout();
         state.spatialPanoCache = pano;
         if (state.holoEngine && state.holoEngine.isActive3D()) {
@@ -8397,7 +9652,23 @@
           renderSpatialPanoramaFlatMobile($('spatialViewport'), pano);
         }
         renderSpatial4dSummaryAndTimeline(pano);
-        renderSpatial4dHoverHud();
+        renderSpatial4dHoverHud(false);
+        state.spatialScrubbing = false;
+      };
+      scrubber.addEventListener('input', () => {
+        stopSpatial4dPlayback();
+        state.spatialTimeCursor = Math.max(0, Math.min(1, Number(scrubber.value || 1000) / 1000));
+        if (!state.spatialScrubRaf) {
+          state.spatialScrubRaf = requestAnimationFrame(() => applyScrubFrame(true));
+        }
+      });
+      scrubber.addEventListener('change', () => {
+        if (state.spatialScrubRaf) {
+          cancelAnimationFrame(state.spatialScrubRaf);
+          state.spatialScrubRaf = 0;
+        }
+        state.spatialTimeCursor = Math.max(0, Math.min(1, Number(scrubber.value || 1000) / 1000));
+        applyScrubFrame(false);
       });
     }
     if ($('spatial4dLatestBtn')) {
@@ -8482,11 +9753,19 @@
     }
     if ($('spatialRailList')) {
       const railListEl = $('spatialRailList');
-      railListEl.addEventListener('mouseleave', () => {
-        if (state.holoEngine && state.spatialMode === 'panorama') {
-          state.holoEngine.setHoveredNode('');
-        }
-      });
+      const railEl = $('spatialIntelRail');
+      const markRailScrolling = () => {
+        state.spatialRailScrollingUntil = performance.now() + 180;
+      };
+      railListEl.addEventListener('wheel', markRailScrolling, { passive: true });
+      railListEl.addEventListener('scroll', markRailScrolling, { passive: true });
+      if (railEl) {
+        railEl.addEventListener('mouseleave', () => {
+          if (state.holoEngine && state.spatialMode === 'panorama') {
+            state.holoEngine.setHoveredNode('');
+          }
+        });
+      }
       railListEl.addEventListener('focusout', (ev) => {
         if (state.holoEngine && state.spatialMode === 'panorama' && !railListEl.contains(ev.relatedTarget)) {
           state.holoEngine.setHoveredNode('');
@@ -8712,6 +9991,13 @@
           closeDrawer();
           return;
         }
+        const topbarEl = document.querySelector('.topbar');
+        if (topbarEl && topbarEl.classList.contains('is-tools-open')) {
+          ev.preventDefault();
+          setMobileToolsOpen(false);
+          if ($('mobileToolsToggleBtn')) $('mobileToolsToggleBtn').focus();
+          return;
+        }
         if (state.workspace === 'holo' && state.spatialMode === 'inspect') {
           ev.preventDefault();
           exitSpatialInspect();
@@ -8746,6 +10032,9 @@
     window.addEventListener('resize', () => {
       clearTimeout(wireEvents._resizeTimer);
       wireEvents._resizeTimer = setTimeout(() => {
+        if (window.innerWidth > 768) {
+          setMobileToolsOpen(false);
+        }
         resizeCharts();
         if (state.workspace === 'holo') {
           if (state.holoEngine) state.holoEngine.resize();
@@ -8847,6 +10136,44 @@
     registerServiceWorker();
     loadSavedLenses();
     loadOverview();
+
+    // Expose safe read-only deep-link navigation API for SSR SEO pages & SearchAction
+    window.__argusDeepLink = {
+      switchTab(tab) {
+        if (['overview', 'holo', 'briefing', 'stream'].includes(tab)) {
+          switchWorkspace(tab);
+        }
+      },
+      applyTopic(topicId) {
+        const tid = String(topicId || '').trim();
+        if (!tid) return;
+        state.topic = tid;
+        state.hoursAgo = 0;
+        syncTriageButtons();
+        if (state.workspace !== 'overview' && state.workspace !== 'stream') {
+          switchWorkspace('overview');
+        }
+        loadOverview();
+      },
+      openItem(itemId) {
+        const iid = String(itemId || '').trim();
+        if (!iid) return;
+        openEvidenceDrawer(iid, null).catch(() => {
+          showToast(tr('未能加载该情报条目或已被移除', 'Unable to load this intelligence item'));
+        });
+      },
+      search(query) {
+        const q = String(query || '').trim();
+        if (!q) return;
+        const quick = $('quickSearchInput');
+        if (quick) quick.value = q;
+        const facet = $('facetQuery');
+        if (facet) facet.value = q;
+        switchWorkspace('stream');
+      },
+    };
+    window.dispatchEvent(new CustomEvent('argus:ready'));
+
     const curUrl = new URL(window.location.href);
     if (!state.publicShowcase && curUrl.searchParams.get('pair') === '1') {
       curUrl.searchParams.delete('pair');

@@ -20,7 +20,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .i18n import normalize_language
-from .intelligence import build_match_reasons
+from .intelligence import (
+    build_match_reasons,
+    compute_synthesis_cache_key,
+    synthesize_overall_judgment_and_trends,
+)
 from .models import DeliveryPolicy, Item, LensCriteria, UserProfile, utc_now
 from .security import UnsafeURLError, validate_http_url_syntax
 from .store import Store
@@ -241,6 +245,29 @@ def serialize_item_summary(
         cluster_size=cluster_size,
         cluster_sources=cluster_sources,
     )
+    raw_meta = item.metadata if isinstance(item.metadata, dict) else {}
+    gh_stream = str(raw_meta.get("github_stream") or "").strip().lower()
+    if not gh_stream:
+        if item.source_type == "horizon_github_commit":
+            gh_stream = "commit"
+        elif item.source_type == "horizon_github_release":
+            gh_stream = "release"
+    gh_repo = str(raw_meta.get("repo") or "").strip() if gh_stream else ""
+    gh_branch = str(raw_meta.get("branch") or "").strip() if gh_stream == "commit" else ""
+    gh_ref = (
+        str(raw_meta.get("short_sha") or "").strip()
+        if gh_stream == "commit"
+        else (str(raw_meta.get("tag") or "").strip() if gh_stream == "release" else "")
+    )
+    tracked_commits_raw = raw_meta.get("tracked_commits_since_prev_release")
+    tracked_commits = [c for c in tracked_commits_raw if isinstance(c, dict)][:8] if isinstance(tracked_commits_raw, list) else []
+
+    is_pre = bool(raw_meta.get("is_prerelease", False))
+    release_avail = bool(raw_meta.get("release_available", gh_stream == "release"))
+    upgrade_ready = bool(raw_meta.get("upgrade_ready", gh_stream == "release" and not is_pre))
+    if gh_stream == "release" and is_pre:
+        upgrade_ready = False
+
     out: dict[str, Any] = {
         "item_id": item.item_id,
         "title": item.title,
@@ -252,6 +279,14 @@ def serialize_item_summary(
         "output_language": str(analysis.get("output_language") or "zh-CN"),
         "source": item.source,
         "source_type": item.source_type,
+        "github_stream": gh_stream,
+        "github_repo": gh_repo,
+        "github_branch": gh_branch,
+        "github_ref": gh_ref,
+        "release_available": release_avail,
+        "upgrade_ready": upgrade_ready,
+        "is_prerelease": is_pre,
+        "tracked_commits": tracked_commits,
         "url": item.url if is_safe_http_url(item.url) else "",
         "published_at": item.published_at,
         "collected_at": item.collected_at,
@@ -681,6 +716,9 @@ def build_analytics_overview(
     hours_ago: int | None = None,
     focus_item_id: str = "",
     lens_criteria: LensCriteria | None = None,
+    lang: str = "zh-CN",
+    llm_enabled: bool = False,
+    use_cached_synthesis: bool = False,
 ) -> dict[str, Any]:
     """Build complete, zero-truncation, self-reconciling analytics payload from SQLite."""
     all_items = store.all_items()
@@ -876,10 +914,57 @@ def build_analytics_overview(
         )
         queue_payload.append(s)
 
+    eff_lang = normalize_language(lang)
+    win_lbl = (
+        (f"Last {hours_ago}h" if eff_lang == "en" else f"近 {hours_ago} 小时")
+        if hours_ago
+        else ("current view window" if eff_lang == "en" else "当前视图窗口")
+    )
+    syn_items = [it for it, _ in decision_sorted[:40]]
+    overall_synthesis: dict[str, Any] | None = None
+    has_narrow_lens = bool(
+        lens_criteria is not None
+        and (
+            lens_criteria.include_keywords
+            or lens_criteria.exclude_keywords
+            or (lens_criteria.min_score is not None and lens_criteria.min_score > 0)
+            or lens_criteria.tiers
+            or lens_criteria.topics
+            or lens_criteria.sources
+            or lens_criteria.analysis_mode
+        )
+    )
+    has_narrow_filter = bool(topic or source or analysis_mode or tier or since_iso or until_iso or has_narrow_lens)
+    if use_cached_synthesis and not has_narrow_filter and hasattr(store, "get_cached_synthesis"):
+        cache_key = compute_synthesis_cache_key(
+            profile,
+            syn_items,
+            lang=eff_lang,
+            scope=scope,
+            hours_ago=hours_ago,
+        )
+        cached = store.get_cached_synthesis(cache_key, max_age_seconds=6 * 3600)
+        if isinstance(cached, dict) and cached.get("synthesis_mode") == "llm" and cached.get("overall_judgment"):
+            overall_synthesis = cached
+
+    if overall_synthesis is None:
+        overall_synthesis = synthesize_overall_judgment_and_trends(
+            syn_items,
+            profile,
+            use_llm=False,
+            lang=eff_lang,
+            window_label=win_lbl,
+            max_trends=4,
+            include_work_context=True,
+        )
+
     return {
+        "overall_synthesis": overall_synthesis,
         "context": {
             "generated_at": utc_now(),
             "timezone": delivery_policy.timezone,
+            "llm_enabled": bool(llm_enabled),
+            "work_context_updated_at": str(profile.work_context.updated_at or "") if use_cached_synthesis else "",
             "window_start": window_start,
             "window_end": window_end,
             "total_items": len(all_pairs),
@@ -1092,6 +1177,18 @@ def build_entity_timeline(store: Store, entity: str, *, days: int = 30) -> dict[
         tier_counts[dims["priority_tier"]] += 1
 
     daily_series = [{"day": d, "count": by_day[d]} for d in sorted(by_day.keys())]
+    if not matched_events:
+        entity_judgment = f"近 {days} 天内未监测到与「{label}」直接相关的结构化信号。"
+    else:
+        p0_n = tier_counts.get("P0", 0)
+        p1_n = tier_counts.get("P1", 0)
+        lead_ev = matched_events[0]
+        lead_t = str(lead_ev.get("chinese_title") or lead_ev.get("title") or "")[:75]
+        pace = "高频突发演进" if p0_n >= 2 else ("持续实质推进" if (p0_n >= 1 or p1_n >= 3) else "常规动态更新")
+        entity_judgment = (
+            f"总体判断：近 {days} 天「{label}」呈{pace}态势，共覆盖 {len(matched_events)} 起独立事件"
+            f"（{len(sources_seen)} 个来源，P0 {p0_n} / P1 {p1_n}）；最新关键节点：《{lead_t}》。"
+        )
     return {
         "entity": label,
         "query": query or PRESET_ENTITIES[0]["id"],
@@ -1101,6 +1198,7 @@ def build_entity_timeline(store: Store, entity: str, *, days: int = 30) -> dict[
         "distinct_sources": len(sources_seen),
         "p0_count": tier_counts.get("P0", 0),
         "p1_count": tier_counts.get("P1", 0),
+        "overall_judgment": entity_judgment,
         "daily_series": daily_series,
         "events": matched_events[:60],
         "presets": [{"id": p["id"], "label": p["label"]} for p in PRESET_ENTITIES],

@@ -178,8 +178,8 @@ def test_phase_b_funnel_match_reasons_mute_source_keyword_and_read_on_negative(t
     assert lan.get("/api/ops/agy-status").status_code == 403
 
 
-def test_phase_b_daily_llm_call_cap_enforced_in_collect(tmp_path: Path) -> None:
-    """Verify daily_llm_call_cap atomically caps collect_async LLM calls and cleanly falls back to free local summary."""
+def test_phase_b_daily_llm_call_cap_protection_removed_in_collect(tmp_path: Path) -> None:
+    """Verify legacy daily_llm_call_cap no longer blocks collect_async LLM calls while still recording usage."""
     pipe = Pipeline(_make_settings(tmp_path, llm_enabled=True, daily_cap=1))
     from argus.models import FactClaim, IntelligenceAnalysis, PriorityTier, TimelinessLevel
 
@@ -224,11 +224,117 @@ def test_phase_b_daily_llm_call_cap_enforced_in_collect(tmp_path: Path) -> None:
     ):
         rep = asyncio.run(pipe.collect_async(flush_outbox=False, emit_p1_digest=False))
 
-    # Strictly 1 LLM call allowed under daily_cap=1; 2nd item fell back to free local summary!
-    assert len(llm_calls) == 1
+    # Daily cap protection is removed: both eligible items are analyzed and usage telemetry is still recorded.
+    assert len(llm_calls) == 2
+    assert rep.analyzed_llm == 2
+    assert rep.analyzed_fallback == 0
+    assert pipe.store.get_llm_usage_today()["calls"] == 2
+
+    # Unconditional request pre-accounting: failed calls still increment daily calls, and successful callbacks don't double-count.
+    assert pipe._reserve_llm_request_slot() is True
+    assert pipe.store.get_llm_usage_today()["calls"] == 3
+    pipe._on_llm_usage("gemini", 100, 50, 150, "json")
+    assert pipe.store.get_llm_usage_today()["calls"] == 3
+    assert pipe.store.get_llm_usage_today()["total_tokens"] == 1050
+
+
+def test_unlimited_llm_max_items_zero_analyzes_all_non_baseline_and_low_score_items(tmp_path: Path) -> None:
+    """Verify llm_max_items_per_run=0 disables per-run cap and p2 pre-score gating while keeping baseline snapshots skipped."""
+    cfg_path = tmp_path / "unlimited.json"
+    cfg_path.write_text(json.dumps({"db_path": str(tmp_path / "u.sqlite3"), "llm_enabled": True, "llm_max_items_per_run": 0}))
+    loaded = Settings.load(cfg_path)
+    assert loaded.llm_max_items_per_run == 0
+
+    settings = _make_settings(tmp_path, llm_enabled=True, daily_cap=0)
+    settings.llm_max_items_per_run = 0
+    pipe = Pipeline(settings)
+    from argus.models import FactClaim, IntelligenceAnalysis, PriorityTier, TimelinessLevel
+
+    low_score_item = Item(
+        source="Unknown Niche Feed",
+        source_type="rss",
+        title="Random mundane note without buzzwords",
+        url="https://example.com/note-1",
+        content="Short plain text note.",
+    )
+    baseline_item = Item(
+        source="Pricing Watch",
+        source_type="webpage_watch",
+        title="Initial baseline snapshot",
+        url="https://example.com/pricing",
+        content="Baseline",
+        metadata={"change_type": "baseline"},
+    )
+
+    analyzed_ids: list[str] = []
+
+    def fake_analyze(it: Item, **_kwargs):
+        analyzed_ids.append(it.item_id)
+        return IntelligenceAnalysis(
+            chinese_title="深度分析完整标题",
+            summary_zh="已完成大模型中文深度精析与关键信息结构化提炼。",
+            why_it_matters="直接补充该方向的背景信号。",
+            facts=[FactClaim(statement="核心事实摘要说明", source_ids=["S1"])],
+            model_judgment="模型已完成完整研判并给出建议。",
+            timeliness=TimelinessLevel.BREAKING,
+            source_credibility=0.8,
+            user_value_score=6.0,
+            priority_tier=PriorityTier.P2,
+            event_key=f"ev-{it.item_id[:8]}",
+            analysis_mode="llm",
+        )
+
+    with (
+        patch("argus.pipeline.fetch_all_sources_with_metrics_async", new=AsyncMock(return_value=([low_score_item], [], []))),
+        patch("argus.pipeline.check_all_watches_async", new=AsyncMock(return_value=([baseline_item], []))),
+        patch.object(pipe.llm, "analyze_item", side_effect=fake_analyze),
+    ):
+        rep = asyncio.run(pipe.collect_async(flush_outbox=False, emit_p1_digest=False))
+
+    # Low pre-score non-baseline item IS analyzed when llm_max_items_per_run=0; baseline snapshot is still skipped.
+    assert low_score_item.item_id in analyzed_ids
+    assert baseline_item.item_id not in analyzed_ids
     assert rep.analyzed_llm == 1
     assert rep.analyzed_fallback == 1
-    assert pipe.store.get_llm_usage_today()["calls"] == 1
+
+    # Hunter also respects llm_max_items_per_run=0 (analyzes >3 low-score candidates without idx<3 or p2_threshold gate)
+    from argus.hunter import HunterReport
+
+    hunter_items = [
+        Item(
+            source="Hunter Lead",
+            source_type="hunter_discovery",
+            title=f"Plain obscure lead #{i}",
+            url=f"https://example.com/hunt-{i}",
+            content="Brief plain text.",
+        )
+        for i in range(4)
+    ]
+    h_ids: list[str] = []
+
+    def fake_hunt_analyze(it: Item, **_kwargs):
+        h_ids.append(it.item_id)
+        return fake_analyze(it)
+
+    with (
+        patch("argus.pipeline.run_hunter", new=AsyncMock(return_value=HunterReport(hunt_id="hunt-test", discovered_items=hunter_items))),
+        patch.object(pipe.llm, "analyze_item", side_effect=fake_hunt_analyze),
+    ):
+        asyncio.run(pipe.hunt_async(custom_query="test"))
+
+    assert len(h_ids) == 4
+    # Status fallback_backlog uses min_score=0.0 in unlimited mode
+    low_fb = Item(
+        source="Old Feed",
+        source_type="rss",
+        title="Low score fallback item",
+        url="https://example.com/low-fb",
+        content="Plain text.",
+        score=2.0,
+        analysis={"analysis_mode": "fallback"},
+    )
+    pipe.store.upsert_item(low_fb)
+    assert pipe.ops_status()["fallback_backlog"] >= 1
 
 
 def test_phase_a_agy_cli_strict_isolation_no_silent_paid_fallback_and_usage(tmp_path: Path) -> None:
@@ -389,7 +495,7 @@ def test_phase_a_agy_cli_strict_isolation_no_silent_paid_fallback_and_usage(tmp_
         assert mock_aurelis_http.await_count == 0
         assert client.agy_runner.cooldown_remaining_sec > 0
 
-    # Codex Round 2 P1-1: Manual backfill passing daily_call_cap=80 MUST NOT exceed global daily_llm_call_cap=1!
+    # Daily call cap protection is removed: legacy daily_llm_call_cap=1 / daily_call_cap=80 no longer blocks backfill!
     pipe_cap = Pipeline(_make_settings(tmp_path / "cap_check", llm_enabled=True, daily_cap=1))
     fb_it = Item(
         source="TechCrunch AI",
@@ -402,12 +508,33 @@ def test_phase_a_agy_cli_strict_isolation_no_silent_paid_fallback_and_usage(tmp_
         analysis={"analysis_mode": "fallback", "chinese_title": "调价"},
     )
     pipe_cap.store.upsert_item(fb_it)
-    pipe_cap.store.reserve_llm_call(daily_call_cap=1, is_backfill=False)  # global cap=1 already exhausted!
-    with patch.object(pipe_cap.llm, "analyze_item") as mock_bf_analyze:
+    pipe_cap.store.reserve_llm_call(daily_call_cap=1, is_backfill=False)
+    from argus.models import FactClaim, IntelligenceAnalysis, PriorityTier, TimelinessLevel
+
+    def fake_bf_analyze(_it: Item, **_kwargs):
+        pipe_cap._on_llm_usage("gemini", 200, 100, 300, "json")
+        return IntelligenceAnalysis(
+            chinese_title="Anthropic 调价更新",
+            summary_zh="已完成大模型中文精析。",
+            why_it_matters="影响调用成本。",
+            facts=[FactClaim(statement="Anthropic 调整定价", source_ids=["S1"])],
+            model_judgment="建议跟踪最新定价。",
+            timeliness=TimelinessLevel.RECENT,
+            source_credibility=0.85,
+            user_value_score=8.5,
+            priority_tier=PriorityTier.P0,
+            event_key="anthropic-pricing-bf",
+            analysis_mode="llm",
+        )
+
+    with (
+        patch.object(pipe_cap, "_enrich_thin_content_async", new=AsyncMock()),
+        patch.object(pipe_cap.llm, "analyze_item", side_effect=fake_bf_analyze) as mock_bf_analyze,
+    ):
         bf_res = asyncio.run(pipe_cap.run_llm_backfill_async(batch_size=8, daily_call_cap=80))
-        assert bf_res["cap_reached"] is True
-        assert bf_res["upgraded"] == 0
-        assert mock_bf_analyze.call_count == 0
+        assert bf_res["cap_reached"] is False
+        assert bf_res["upgraded"] == 1
+        assert mock_bf_analyze.call_count == 1
 
     # Codex Round 2 P1-2: True streaming stdout overflow kills real subprocess immediately and raises LLMError!
     from argus.llm import _run_bounded_subprocess
@@ -445,3 +572,119 @@ def test_phase_a_agy_cli_strict_isolation_no_silent_paid_fallback_and_usage(tmp_
     assert r_get_ops.status_code == 200
     assert r_get_ops.json()["delivery_policy"]["llm_provider"] == "agy_cli"
     assert r_get_ops.json()["delivery_policy"]["daily_llm_call_cap"] == 60
+
+
+def test_agu_hub_routing_strategy_failover_and_exit_codes(tmp_path: Path) -> None:
+    """Verify native AI Account Hub (AGU :4319) dispatch, seat failover with fresh stdin, and exit 69/75 fail-closed."""
+    from argus.llm import AgyCliRunner, LLMError
+
+    fake_agu = tmp_path / "fake-agu"
+    fake_agu.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_agu.chmod(0o755)
+
+    runner = AgyCliRunner(
+        agu_binary_path=str(fake_agu),
+        agu_strategy="weekly_headroom",
+        agu_exclude_accounts=["agy01"],
+        use_agu=True,
+        timeout=45.0,
+    )
+    assert runner.available is True
+    assert runner.agu_binary_path == str(fake_agu)
+
+    seen_cmds: list[list[str]] = []
+    seen_inputs: list[bytes] = []
+
+    # 1. Attempt 1 hits quota on 个人主账号 -> Attempt 2 retries with --exclude personal + fresh stdin -> succeeds!
+    def failover_subprocess(cmd, *, input_bytes=b"", **_kwargs):
+        seen_cmds.append(list(cmd))
+        seen_inputs.append(input_bytes)
+        if len(seen_cmds) == 1:
+            return (1, "", "[AGU 调度] 席位: 个人主账号 (u@example.com) · 席位并发: 1\nError: 429 quota limit reached")
+        envelope = {
+            "event": "result",
+            "result": {
+                "status": "SUCCESS",
+                "response": '{"ok": true}',
+                "usage": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120},
+            },
+        }
+        return (0, json.dumps(envelope), "[AGU 调度] 席位: agy07 (u2@example.com) · 周剩余额度优先 · 席位并发: 1\n")
+
+    with patch("argus.llm._run_bounded_subprocess", side_effect=failover_subprocess):
+        content, finish_reason, usage = runner.complete(
+            model="gemini-helium-low",
+            system_prompt="Return JSON",
+            user_prompt="Analyze item",
+        )
+    assert finish_reason == "stop"
+    assert content == '{"ok": true}'
+    assert usage["total_tokens"] == 120
+    assert len(seen_cmds) == 2
+    assert seen_cmds[0][:6] == [str(fake_agu), "run", "--strategy", "weekly_headroom", "--no-auto-switch", "--exclude"]
+    assert "agy01" in seen_cmds[0] and "personal" not in seen_cmds[0]
+    assert "personal" in seen_cmds[1] and "agy01" in seen_cmds[1]
+    assert seen_inputs[0] == seen_inputs[1] and len(seen_inputs[1]) > 0
+    assert runner.cooldown_remaining_sec == 0
+    assert runner._last_seat == "agy07"
+
+    # 2. Exit 69 (AGU daemon unavailable) -> raises clear error without cooldown
+    with patch("argus.llm._run_bounded_subprocess", return_value=(69, "", "[AGU] 调度服务不可用")):
+        with pytest.raises(LLMError, match="127.0.0.1:4319"):
+            runner.complete(model="gemini-helium-low", system_prompt="s", user_prompt="u")
+    assert runner.cooldown_remaining_sec == 0
+
+    # 3. Exit 75 (all AGU seats exhausted) -> engages cooldown and fails closed
+    with patch("argus.llm._run_bounded_subprocess", return_value=(75, "", "[AGU] 无可用席位")):
+        with pytest.raises(LLMError, match="无可用"):
+            runner.complete(model="gemini-helium-low", system_prompt="s", user_prompt="u")
+    assert runner.cooldown_remaining_sec > 0
+
+    # 4. Explicit agu_binary_path takes precedence even when binary_path is also set; rc=0 envelope quota triggers failover
+    fake_agy = tmp_path / "fake-agy-other"
+    fake_agy.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_agy.chmod(0o755)
+    runner2 = AgyCliRunner(binary_path=str(fake_agy), agu_binary_path=str(fake_agu), agu_strategy="weekly_headroom")
+    assert runner2.agu_binary_path == str(fake_agu)
+
+    env_calls: list[list[str]] = []
+
+    def envelope_quota_failover(cmd, **_kwargs):
+        env_calls.append(list(cmd))
+        if len(env_calls) == 1:
+            return (
+                0,
+                json.dumps({"event": "result", "result": {"status": "ERROR", "error": "Five hour quota limit reached"}}),
+                "[AGU 调度] 席位: agy02 (u@example.com) · 席位并发: 1\n",
+            )
+        return (
+            0,
+            json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": '{"ok": 2}'}}),
+            "[AGU 调度] 席位: agy07 (u2@example.com) · 席位并发: 1\n",
+        )
+
+    with patch("argus.llm._run_bounded_subprocess", side_effect=envelope_quota_failover):
+        out2, reason2, _ = runner2.complete(model="gemini-helium-low", system_prompt="s", user_prompt="u")
+    assert reason2 == "stop" and out2 == '{"ok": 2}'
+    assert len(env_calls) == 2 and "agy02" in env_calls[1]
+
+    # 5. Quota failure WITHOUT a parseable seat must NOT redundantly retry the same seat
+    no_seat_calls = [0]
+
+    def no_seat_quota(*_args, **_kwargs):
+        no_seat_calls[0] += 1
+        return (1, "", "Error: 429 quota limit reached (no seat header)")
+
+    with patch("argus.llm._run_bounded_subprocess", side_effect=no_seat_quota):
+        with pytest.raises(LLMError, match="quota"):
+            runner2.complete(model="gemini-helium-low", system_prompt="s", user_prompt="u")
+    assert no_seat_calls[0] == 1
+
+    # 6. DeliveryPolicy strictly rejects invalid & non-ASCII AGU seat identifiers instead of silently dropping them
+    from pydantic import ValidationError
+    from argus.models import DeliveryPolicy
+
+    with pytest.raises(ValidationError):
+        DeliveryPolicy(agu_exclude_accounts=["bad seat!"])
+    with pytest.raises(ValidationError):
+        DeliveryPolicy(agu_exclude_accounts=["agy０１"])

@@ -1,0 +1,32 @@
+[Unit]
+Description=ARGUS Route B Multi-Tenant Intelligence Service (AURELIS SSO)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=argus
+Group=argus
+WorkingDirectory=/opt/argus
+Environment=ARGUS_MT_HOST=127.0.0.1
+Environment=ARGUS_MT_PORT=18526
+Environment=ARGUS_AURELIS_INTERNAL_URL=http://127.0.0.1:3000
+# Provide ARGUS_MT_DATABASE_URL (PostgreSQL argus_mt), ARGUS_INTERNAL_AUTH_SECRET,
+# ARGUS_MT_KEY_ENC_SECRET (32+ char master key for encrypting tenant BYOK/AURELIS API keys),
+# and optional AURELIS_API_KEY (for managed starter tier) via 0600 EnvironmentFile:
+EnvironmentFile=-/etc/argus/argus-app.env
+ExecStart=/opt/argus/.venv/bin/python -m argus.mt --host 127.0.0.1 --port 18526
+Restart=on-failure
+RestartSec=3
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/argus/data
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

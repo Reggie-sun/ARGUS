@@ -25,7 +25,9 @@ def stable_item_id(source: str, url: str, title: str) -> str:
 
 
 def normalize_text(value: str, limit: int = 100_000) -> str:
-    return re.sub(r"\s+", " ", value or "").strip()[:limit]
+    # str.split() collapses the same Unicode whitespace as r"\s+" and is much faster;
+    # this runs on the full body of every item loaded from SQLite.
+    return " ".join((value or "").split())[:limit]
 
 
 class PriorityTier(str, Enum):
@@ -186,11 +188,56 @@ class ProfileTopic(BaseModel):
     enabled: bool = True
 
 
+class UserWorkContext(BaseModel):
+    """Private user context describing who they are, what they are building, and their goals/constraints."""
+
+    role_title: str = Field(default="", max_length=120)
+    current_projects: str = Field(default="", max_length=1200)
+    specific_focus: str = Field(default="", max_length=1600)
+    current_goals: str = Field(default="", max_length=1200)
+    focus_entities: list[str] = Field(default_factory=list, max_length=30)
+    constraints_or_risks: str = Field(default="", max_length=800)
+    source_doc_name: str = Field(default="", max_length=120)
+    updated_at: str = Field(default="")
+
+    @field_validator("focus_entities", mode="before")
+    @classmethod
+    def _clean_focus_entities(cls, v: Any) -> list[str]:
+        if v is None:
+            return []
+        if isinstance(v, str):
+            raw = re.split(r"[,，;；\n]+", v)
+        elif isinstance(v, list):
+            raw = [str(x) for x in v]
+        else:
+            raise ValueError("Expected list of strings")
+        out: list[str] = []
+        seen: set[str] = set()
+        for elem in raw:
+            s = elem.strip()[:60]
+            if s and s.lower() not in seen:
+                seen.add(s.lower())
+                out.append(s)
+        return out[:30]
+
+    @property
+    def is_filled(self) -> bool:
+        return bool(
+            (self.role_title or "").strip()
+            or (self.current_projects or "").strip()
+            or (self.specific_focus or "").strip()
+            or (self.current_goals or "").strip()
+            or (self.constraints_or_risks or "").strip()
+            or any(str(x).strip() for x in (self.focus_entities or []))
+        )
+
+
 class UserProfile(BaseModel):
     profile_name: str = "argus-global-ai"
     topics: list[ProfileTopic] = Field(default_factory=list)
     muted_keywords: list[str] = Field(default_factory=list)
     muted_sources: list[str] = Field(default_factory=list)
+    work_context: UserWorkContext = Field(default_factory=UserWorkContext)
     updated_at: str = Field(default_factory=utc_now)
 
 
@@ -228,6 +275,7 @@ class DeliveryPolicy(BaseModel):
     ntfy_base_url: str = "http://127.0.0.1:18521"
     ntfy_topic: str = "argus-intel"
     ntfy_auth_file: str = "data/secrets/ntfy.auth"
+    ntfy_auth_origin: str = ""  # scheme://host:port the ntfy token belongs to; empty = not recorded yet
     apprise_urls_file: str = "data/secrets/apprise.urls"
     webhook_url_file: str = "data/secrets/webhook.url"
     webhook_url: str = ""
@@ -249,11 +297,37 @@ class DeliveryPolicy(BaseModel):
     voice_min_tier: str = "P1"
     mobile_public_base_url: str = ""
     tailscale_allowed_login: str = ""
-    daily_llm_call_cap: int = Field(default=120, ge=0, le=1000)
+    daily_llm_call_cap: int = Field(default=0, ge=0, le=1000)
     llm_provider: Literal["aurelis", "agy_cli"] = "aurelis"
     agy_model: str = "gemini-4-hydrogen-low"
     agy_fallback_to_aurelis: bool = False
+    agu_strategy: Literal[
+        "weekly_headroom",
+        "concurrent_balance",
+        "session_sticky",
+        "sticky_priority",
+        "manual_current",
+    ] = "weekly_headroom"
+    agu_exclude_accounts: list[str] = Field(default_factory=list, max_length=16)
     language: str = "zh-CN"
+
+    @field_validator("agu_exclude_accounts", mode="after")
+    @classmethod
+    def _validate_agu_exclude_accounts(cls, v: list[str]) -> list[str]:
+        import re as _re
+
+        pat = _re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$", _re.IGNORECASE | _re.ASCII)
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in v:
+            s = str(raw or "").strip()
+            if not s or not pat.fullmatch(s):
+                raise ValueError(f"Invalid AGU seat identifier: {raw!r}")
+            low = s.lower()
+            if low not in seen:
+                seen.add(low)
+                out.append(s)
+        return out
 
     @field_validator("language", mode="before")
     @classmethod
